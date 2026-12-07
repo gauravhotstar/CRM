@@ -3,6 +3,7 @@
 import { createClient as createServiceClient } from "@supabase/supabase-js";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
+import { getISTDateString } from "@/lib/ist-date";
 
 const ALLOWED_ROLES = new Set(["super_admin", "tenant_admin", "team_leader", "admin", "owner"]);
 
@@ -134,20 +135,33 @@ export async function reassignLeadsAction(params: {
     let recipientAgents: Array<{ id: string; full_name: string | null }> = [];
 
     if (params.distributeAuto) {
-      const { data: candidates, error: candError } = await sb
-        .from("users")
-        .select("id, full_name, is_on_shift, current_status, role")
-        .eq("tenant_id", admin.tenant_id)
-        .eq("is_active", true)
-        .in("role", ["telecaller", "team_leader", "agent"]);
+      const todayIST = getISTDateString();
+      const [{ data: candidates, error: candError }, { data: todayAtt }] = await Promise.all([
+        sb
+          .from("users")
+          .select("id, full_name, is_on_shift, current_status, role")
+          .eq("tenant_id", admin.tenant_id)
+          .eq("is_active", true)
+          .in("role", ["telecaller", "team_leader", "agent"]),
+        sb
+          .from("attendance")
+          .select("user_id")
+          .eq("tenant_id", admin.tenant_id)
+          .eq("date", todayIST)
+          .is("check_out", null),
+      ]);
 
       if (candError) throw candError;
+      const presentSet = new Set((todayAtt || []).map((a) => a.user_id));
 
       const filtered = (candidates || []).filter((u) => u.id !== params.sourceAgentId);
       const onShift = filtered.filter(
         (u) =>
+          presentSet.has(u.id) ||
           u.is_on_shift ||
-          ["available", "online", "busy", "in_call"].includes((u.current_status || "").toLowerCase())
+          ["active", "available", "online", "ready", "wrap_up", "busy", "in_call"].includes(
+            (u.current_status || "").toLowerCase()
+          )
       );
 
       recipientAgents = (onShift.length > 0 ? onShift : filtered).map((u) => ({
@@ -302,14 +316,27 @@ export async function distributeUnassignedPoolAction(params?: {
       agentQuery = agentQuery.in("id", params.targetAgentIds);
     }
 
-    const { data: candidates, error: candErr } = await agentQuery;
+    const todayIST = getISTDateString();
+    const [{ data: candidates, error: candErr }, { data: todayAtt }] = await Promise.all([
+      agentQuery,
+      sb
+        .from("attendance")
+        .select("user_id")
+        .eq("tenant_id", admin.tenant_id)
+        .eq("date", todayIST)
+        .is("check_out", null),
+    ]);
     if (candErr) throw candErr;
+    const presentSet = new Set((todayAtt || []).map((a) => a.user_id));
 
     const allEligible = candidates || [];
     const onlineOrShift = allEligible.filter(
       (u) =>
+        presentSet.has(u.id) ||
         u.is_on_shift ||
-        ["available", "online", "busy", "in_call"].includes((u.current_status || "").toLowerCase())
+        ["active", "available", "online", "ready", "wrap_up", "busy", "in_call"].includes(
+          (u.current_status || "").toLowerCase()
+        )
     );
     const recipients = params?.targetAgentIds?.length
       ? allEligible

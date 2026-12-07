@@ -4,6 +4,7 @@ import { DEFAULT_WORKFLOW_TRIGGERS, MASTER_STATUSES } from "@/lib/lead-statuses"
 export type DatePreset = "today" | "yesterday" | "last_7_days" | "this_month" | "all_time" | "custom";
 export type PerformanceMode = "activity" | "created";
 export type FunnelGroupKey = "Untouched" | "Retry Queue" | "Pipeline" | "Logins & Won" | "Closed Lost";
+export type AttendanceBadgeStatus = "present" | "half_day" | "on_leave" | "checked_out" | "absent";
 
 export interface TeamPerformanceDateWindow {
   preset: DatePreset;
@@ -21,6 +22,8 @@ export interface AgentPerformanceRow {
   isActive: boolean;
   isOnShift: boolean;
   currentStatus: string;
+  attendanceStatus: AttendanceBadgeStatus;
+  checkInTime: string | null;
   // Calling effort in selected period
   callsDialed: number;
   connectedCalls: number;
@@ -70,6 +73,7 @@ export interface ReassignAgentOption {
   full_name: string;
   current_status: string | null;
   is_on_shift: boolean;
+  attendanceStatus: AttendanceBadgeStatus;
   untouchedBacklog: number;
 }
 

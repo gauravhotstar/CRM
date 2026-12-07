@@ -8,6 +8,7 @@ import { TelecallerTable } from "@/components/admin/telecaller-table";
 import { TeamPerformanceControls } from "@/components/admin/team-performance-controls";
 import {
   AgentPerformanceRow,
+  AttendanceBadgeStatus,
   buildTenantStatusConfig,
   FunnelGroupKey,
   isConnectedCall,
@@ -16,6 +17,7 @@ import {
   resolveTeamPerformanceDateWindow,
   TeamPerformanceGrandTotals,
 } from "@/lib/team-performance";
+import { getISTDateString } from "@/lib/ist-date";
 
 export const dynamic = "force-dynamic";
 
@@ -67,6 +69,7 @@ async function getTeamPerformanceData(searchParams: SearchParamsInput) {
   const tenantId = profile?.tenant_id;
   const dateWindow = resolveTeamPerformanceDateWindow(searchParams);
   const mode: PerformanceMode = searchParams.mode === "created" ? "created" : "activity";
+  const todayIST = getISTDateString();
 
   if (!tenantId) {
     const fallbackConfig = buildTenantStatusConfig(null, null, []);
@@ -96,7 +99,17 @@ async function getTeamPerformanceData(searchParams: SearchParamsInput) {
     };
   }
 
-  const [{ data: org }, { data: users }, callLogs, periodLeads, backlogLeads, loginsRows, unassignedRes] =
+  const [
+    { data: org },
+    { data: users },
+    callLogs,
+    periodLeads,
+    backlogLeads,
+    loginsRows,
+    unassignedRes,
+    { data: todayAttendance },
+    { data: todayLeaves },
+  ] =
     await Promise.all([
       supabase
         .from("organizations")
@@ -163,7 +176,27 @@ async function getTeamPerformanceData(searchParams: SearchParamsInput) {
         .eq("tenant_id", tenantId)
         .is("deleted_at", null)
         .is("assigned_to", null),
+      supabase
+        .from("attendance")
+        .select("user_id, status, check_in, check_out")
+        .eq("tenant_id", tenantId)
+        .eq("date", todayIST),
+      supabase
+        .from("leaves")
+        .select("user_id")
+        .eq("tenant_id", tenantId)
+        .eq("status", "approved")
+        .lte("start_date", todayIST)
+        .gte("end_date", todayIST),
     ]);
+
+  const attendanceByUser = new Map<string, { status: string | null; check_in: string | null; check_out: string | null }>();
+  (todayAttendance || []).forEach((row: any) => {
+    if (row.user_id) attendanceByUser.set(row.user_id, row);
+  });
+  const approvedLeaveSet = new Set<string>(
+    (todayLeaves || []).map((l: any) => l.user_id).filter(Boolean)
+  );
 
   // Discover any statuses in periodLeads not yet in enabled_statuses
   const observedSet = new Set<string>();
@@ -194,6 +227,23 @@ async function getTeamPerformanceData(searchParams: SearchParamsInput) {
       statusCounts[s.value] = 0;
     });
 
+    const att = attendanceByUser.get(u.id);
+    let attendanceStatus: AttendanceBadgeStatus = "absent";
+    if (att) {
+      const attSt = (att.status || "").toLowerCase();
+      if (attSt === "on_leave" || attSt === "leave") {
+        attendanceStatus = "on_leave";
+      } else if (att.check_out) {
+        attendanceStatus = "checked_out";
+      } else if (attSt === "half_day") {
+        attendanceStatus = "half_day";
+      } else if (att.check_in || ["present", "late", "wfh"].includes(attSt)) {
+        attendanceStatus = "present";
+      }
+    } else if (approvedLeaveSet.has(u.id)) {
+      attendanceStatus = "on_leave";
+    }
+
     agentMap.set(u.id, {
       telecallerId: u.id,
       telecallerName: (u.full_name || "Unknown").trim() || "Unknown",
@@ -201,6 +251,8 @@ async function getTeamPerformanceData(searchParams: SearchParamsInput) {
       isActive: Boolean(u.is_active),
       isOnShift: Boolean(u.is_on_shift),
       currentStatus: (u.current_status || "offline").toLowerCase(),
+      attendanceStatus,
+      checkInTime: att?.check_in || null,
       callsDialed: 0,
       connectedCalls: 0,
       connectRate: 0,
@@ -350,6 +402,7 @@ async function getTeamPerformanceData(searchParams: SearchParamsInput) {
       full_name: r.telecallerName,
       current_status: r.currentStatus,
       is_on_shift: r.isOnShift,
+      attendanceStatus: r.attendanceStatus,
       untouchedBacklog: r.untouchedBacklog,
     }));
 

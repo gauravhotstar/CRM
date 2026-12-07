@@ -376,8 +376,45 @@ export function TelecallerTable({
 
           <TableBody>
             {sortedData.map((tc) => {
-              const isOnline =
-                tc.isOnShift || ["available", "online", "busy", "in_call"].includes(tc.currentStatus);
+              const attBadgeMap: Record<
+                string,
+                { code: string; label: string; badgeClass: string }
+              > = {
+                present: {
+                  code: "P",
+                  label: "Present",
+                  badgeClass: "bg-emerald-100 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800",
+                },
+                half_day: {
+                  code: "H",
+                  label: "Half Day",
+                  badgeClass: "bg-amber-100 text-amber-700 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800",
+                },
+                on_leave: {
+                  code: "L",
+                  label: "On Leave",
+                  badgeClass: "bg-amber-100 text-amber-700 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800",
+                },
+                checked_out: {
+                  code: "O",
+                  label: "Checked Out",
+                  badgeClass: "bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+                },
+                absent: {
+                  code: "A",
+                  label: "Absent",
+                  badgeClass: "bg-rose-100 text-rose-700 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800",
+                },
+              };
+              const att = attBadgeMap[tc.attendanceStatus] || attBadgeMap.absent;
+              const checkInText = tc.checkInTime
+                ? new Date(tc.checkInTime).toLocaleTimeString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: true,
+                  })
+                : null;
               const retryCount = tc.funnelStats["Retry Queue"] || 0;
               const pipelineCount = tc.funnelStats["Pipeline"] || 0;
               const lostCount = tc.funnelStats["Closed Lost"] || 0;
@@ -385,24 +422,30 @@ export function TelecallerTable({
               return (
                 <TableRow key={tc.telecallerId} className="hover:bg-slate-50/80 dark:hover:bg-slate-900/50">
                   <TableCell className="sticky left-0 bg-white dark:bg-slate-950 z-10 border-r border-slate-100 dark:border-slate-800 pl-4 py-2.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       <span
                         className={cn(
-                          "h-2 w-2 rounded-full shrink-0",
-                          isOnline ? "bg-emerald-500" : "bg-slate-300"
+                          "inline-flex items-center justify-center h-5 w-5 rounded-full border text-[10px] font-bold shrink-0 select-none",
+                          att.badgeClass
                         )}
-                        title={isOnline ? "On shift / Online" : "Offline"}
-                      />
+                        title={
+                          checkInText
+                            ? `${att.label} · Checked in ${checkInText} IST`
+                            : `${att.label} · No check-in today`
+                        }
+                      >
+                        {att.code}
+                      </span>
                       <div className="min-w-0">
                         <div className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
                           {tc.telecallerName}
                         </div>
                         <div className="text-[11px] text-slate-400 truncate">
                           {tc.callsDialed > 0
-                            ? `Last call ${formatRelativeTime(tc.lastCallAt)}`
-                            : isOnline
-                            ? "On shift · 0 calls"
-                            : "Offline"}
+                            ? `${att.label} · Last call ${formatRelativeTime(tc.lastCallAt)}`
+                            : checkInText
+                            ? `${att.label} (${checkInText}) · 0 calls`
+                            : `${att.label} · 0 calls`}
                         </div>
                       </div>
                     </div>

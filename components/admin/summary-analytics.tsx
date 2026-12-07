@@ -51,7 +51,14 @@ export function SummaryAnalytics({
   );
 
   const onShiftAgents = useMemo(
-    () => data.filter((d) => d.isOnShift || ["available", "online", "busy", "in_call"].includes(d.currentStatus)).length,
+    () =>
+      data.filter(
+        (d) =>
+          d.attendanceStatus === "present" ||
+          d.attendanceStatus === "half_day" ||
+          d.isOnShift ||
+          ["active", "available", "online", "ready", "wrap_up", "busy", "in_call"].includes(d.currentStatus)
+      ).length,
     [data]
   );
 
@@ -133,7 +140,10 @@ export function SummaryAnalytics({
 
     const idleOnShift = data.filter(
       (a) =>
-        (a.isOnShift || ["available", "online"].includes(a.currentStatus)) &&
+        (a.attendanceStatus === "present" ||
+          a.attendanceStatus === "half_day" ||
+          a.isOnShift ||
+          ["active", "available", "online", "ready"].includes(a.currentStatus)) &&
         a.callsDialed === 0
     );
 
@@ -187,7 +197,7 @@ export function SummaryAnalytics({
                 </h3>
               </div>
               <p className="text-xs text-slate-500 mt-1">
-                Avg {formatTalkDuration(avgTalkPerConnected)} / connected · {onShiftAgents} on shift
+                Avg {formatTalkDuration(avgTalkPerConnected)} / connected · {onShiftAgents} present
               </p>
             </div>
             <div className="p-3 bg-indigo-50 dark:bg-indigo-950/40 rounded-full">
@@ -354,7 +364,7 @@ export function SummaryAnalytics({
               <div className="p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/40">
                 <div className="flex items-center gap-1.5 font-semibold text-rose-800 dark:text-rose-300">
                   <Headset className="h-3.5 w-3.5" />
-                  On-Shift With 0 Calls ({insights.idleOnShift.length})
+                  Present With 0 Calls ({insights.idleOnShift.length})
                 </div>
                 <p className="text-slate-700 dark:text-slate-300 mt-1 line-clamp-2">
                   {insights.idleOnShift.map((a) => a.telecallerName).join(", ")}

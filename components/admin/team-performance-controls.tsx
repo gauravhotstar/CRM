@@ -328,10 +328,24 @@ export function TeamPerformanceControls({
                           <span className="flex items-center gap-2 font-medium">
                             <span
                               className={cn(
-                                "h-2 w-2 rounded-full",
-                                agent.is_on_shift ? "bg-emerald-500" : "bg-slate-300"
+                                "inline-flex items-center justify-center h-4 w-4 rounded-full text-[9px] font-bold shrink-0",
+                                agent.attendanceStatus === "present" || agent.attendanceStatus === "half_day"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : agent.attendanceStatus === "on_leave"
+                                  ? "bg-amber-100 text-amber-700"
+                                  : "bg-rose-100 text-rose-700"
                               )}
-                            />
+                            >
+                              {agent.attendanceStatus === "present"
+                                ? "P"
+                                : agent.attendanceStatus === "half_day"
+                                ? "H"
+                                : agent.attendanceStatus === "on_leave"
+                                ? "L"
+                                : agent.attendanceStatus === "checked_out"
+                                ? "O"
+                                : "A"}
+                            </span>
                             {agent.full_name}
                           </span>
                           <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
