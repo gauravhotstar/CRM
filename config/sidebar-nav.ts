@@ -3,7 +3,7 @@ import {
   LayoutDashboard, 
   ClipboardList,     // Replaced FileSpreadsheet for "All Leads" (List of records)
   FileUp,            // Replaced UserPlus for "Upload Leads" (Indicates file uploading)
-  Target,            // Replaced FileSpreadsheet for "Available Leads" (Actionable targets)
+  Target,            // Replaced FileSpreadsheet for "Team Performance" (Actionable targets)
   Headset,           // Replaced Users for "Telecallers" (More specific to your team's role)
   CalendarCheck,     // Replaced Calendar for "Attendance" (Shows tracked attendance)
   CalendarOff,       // Replaced FileText for "Leave Management" (Visually indicates time off)
@@ -46,7 +46,7 @@ export const sidebarGroups = [
     items: [
       { name: "All Leads", href: "/admin/leads", icon: ClipboardList, module: "leads" },
       { name: "Upload Leads", href: "/admin/upload", icon: FileUp, module: "leads" },
-      { name: "Available Leads", href: "/admin/calls", icon: Target, module: "dialer" },
+      { name: "Team Performance", href: "/admin/calls", icon: Target, module: "dialer" },
     ]
   },
   {
@@ -82,7 +82,7 @@ export const sidebarGroups = [
   {
     label: "System",
     items: [
-      { name: "Settings", href: "/admin/settings", icon: Settings, module: "core" },
+      { name: "Settings", href: "/admin/settings", icon: Settings, module: "settings" },
       { name: "External Portals", href: "/admin/integrations/portals", icon: Webhook, module: "real_estate" },
     ]
   }
