@@ -41,7 +41,7 @@ export default async function AdminLayout({
         <CallTrackingProvider>
           <div className="flex h-screen bg-gray-50 dark:bg-slate-950">
             <AdminSidebar />
-            <div className="flex-1 flex flex-col">
+            <div className="flex-1 flex flex-col min-w-0">
               <TopHeader />
               {/* The watermark is fixed, so it will float above everything here */}
               <main className="flex-1 overflow-y-auto relative">

@@ -402,8 +402,8 @@ async function TeamPerformanceContent({ searchParams }: { searchParams: SearchPa
           unassignedPoolCount={payload.unassignedPoolCount}
         />
 
-        <Card className="shadow-sm border-slate-200 dark:border-slate-800 w-full overflow-hidden">
-          <CardContent className="p-4 w-full">
+        <Card className="shadow-sm border-slate-200 dark:border-slate-800 w-full min-w-0 overflow-hidden">
+          <CardContent className="p-4 w-full min-w-0">
             <TelecallerTable
               data={payload.data}
               grandTotals={payload.grandTotals}

@@ -89,6 +89,10 @@ export function SummaryAnalytics({
   const formatChartName = (fullName: string) => {
     const parts = fullName.trim().split(/\s+/);
     const first = parts[0] || fullName;
+    if (first.length <= 2 && parts[1]) {
+      const combined = `${first} ${parts[1]}`;
+      return combined.length > 12 ? `${combined.slice(0, 11)}…` : combined;
+    }
     if ((firstNameCounts.get(first) || 0) > 1 && parts[1]) {
       return `${first} ${parts[1][0]}.`;
     }
@@ -245,8 +249,8 @@ export function SummaryAnalytics({
       </div>
 
       {/* CHART + ACTIONABLE BOTTLENECK RADAR */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card className="lg:col-span-2 border-slate-200 dark:border-slate-800">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 min-w-0">
+        <Card className="lg:col-span-2 min-w-0 border-slate-200 dark:border-slate-800">
           <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle className="text-sm font-semibold text-slate-800 dark:text-slate-200">
               {chartTab === "calls"
@@ -299,7 +303,7 @@ export function SummaryAnalytics({
         </Card>
 
         {/* ACTIONABLE COACHING & BOTTLENECK RADAR */}
-        <Card className="border-slate-200 dark:border-slate-800 flex flex-col">
+        <Card className="min-w-0 border-slate-200 dark:border-slate-800 flex flex-col">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-500" />
@@ -332,9 +336,9 @@ export function SummaryAnalytics({
                 </div>
                 <div className="mt-1 space-y-1">
                   {insights.overloaded.map((a) => (
-                    <div key={a.telecallerId} className="flex justify-between text-slate-700 dark:text-slate-300">
-                      <span className="truncate pr-2">{a.telecallerName}</span>
-                      <Badge variant="outline" className="text-[10px] h-5 bg-white dark:bg-slate-900">
+                    <div key={a.telecallerId} className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300 min-w-0">
+                      <span className="truncate min-w-0">{a.telecallerName}</span>
+                      <Badge variant="outline" className="text-[10px] h-5 bg-white dark:bg-slate-900 shrink-0 whitespace-nowrap">
                         {a.untouchedBacklog} untouched
                       </Badge>
                     </div>

@@ -256,6 +256,43 @@ export function buildTenantStatusConfig(
     }
   }
 
+  const priorityOrder = [
+    triggers.on_login_done,
+    "Login Done",
+    "Login",
+    triggers.on_revenue_marked,
+    "Disbursed",
+    "Approved",
+    "booked",
+    "Interested",
+    "Documents_Sent",
+    "Transferred to KYC",
+    "Underwriting",
+    "contacted",
+    "site_visit_scheduled",
+    "site_visit_done",
+    "negotiation",
+    "follow_up",
+    "nr",
+    "self_employed",
+    "new",
+    "recycle_pool",
+    "not_eligible",
+    "Not_Interested",
+    "dropped",
+  ].filter(Boolean) as string[];
+
+  const priorityRank = new Map<string, number>();
+  priorityOrder.forEach((v, idx) => {
+    if (!priorityRank.has(v)) priorityRank.set(v, idx);
+  });
+
+  orderedValues.sort((a, b) => {
+    const ra = priorityRank.has(a) ? priorityRank.get(a)! : 999;
+    const rb = priorityRank.has(b) ? priorityRank.get(b)! : 999;
+    return ra - rb;
+  });
+
   const statuses: StatusMetadataItem[] = orderedValues.map((value) => {
     const override = labelOverrides[value];
     const fallbackLabel = masterLabelMap.get(value) || value.replace(/_/g, " ");

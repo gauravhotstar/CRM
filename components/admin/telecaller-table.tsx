@@ -214,7 +214,7 @@ export function TelecallerTable({
   })();
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full min-w-0">
       {/* TOOLBAR */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
@@ -275,8 +275,8 @@ export function TelecallerTable({
       </div>
 
       {/* TABLE */}
-      <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
-        <Table className={cn(viewMode === "detailed" ? "min-w-[1200px]" : "w-full")}>
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950 w-full">
+        <Table className={cn(viewMode === "detailed" ? "min-w-[960px]" : "w-full")}>
           <TableHeader>
             <TableRow className="bg-slate-50 dark:bg-slate-900 hover:bg-slate-50 text-[11px] uppercase tracking-wider">
               <TableHead className="min-w-[170px] pl-4 sticky left-0 bg-slate-50 dark:bg-slate-900 z-20 border-r border-slate-100 dark:border-slate-800">
