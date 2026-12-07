@@ -8,6 +8,7 @@ import Link from "next/link"
 import { LeadsTable } from "@/components/leads-table"
 import { LeadFilters } from "@/components/lead-filters"
 import { redirect } from "next/navigation"
+import { getISTDateString, getISTDayStartISO, getISTDayEndISO } from "@/lib/ist-date"
 
 export const dynamic = "force-dynamic"
 
@@ -37,7 +38,7 @@ export default function LeadsPage({ searchParams }: { searchParams: SearchParams
         <div className="flex gap-3">
           <Link href="/admin/upload">
             <Button variant="outline" className="flex items-center gap-2 bg-transparent">
-              <Upload className="h-4 w-4" /> Upload CSV
+              <Upload className="h-4 w-4" /> Import Leads
             </Button>
           </Link>
           <Link href="/admin/leads/new">
@@ -81,18 +82,20 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
   const rangeFrom = (currentPage - 1) * pageSize
   const rangeTo = rangeFrom + pageSize - 1
 
-  // 3. BASE QUERIES 
+  // 3. BASE QUERIES (exclude soft-deleted leads)
   let query = supabase.from("leads")
     .select(`
       *,
       assigned_user:users!leads_assigned_to_fkey(id, full_name), 
       assigner:users!leads_assigned_by_fkey(id, full_name)
     `)
-    .eq("tenant_id", tenantId) 
+    .eq("tenant_id", tenantId)
+    .is("deleted_at", null)
   
   let countQuery = supabase.from("leads")
     .select("id", { count: "exact", head: true }) 
-    .eq("tenant_id", tenantId) 
+    .eq("tenant_id", tenantId)
+    .is("deleted_at", null) 
 
   // 4. HIERARCHY ENFORCEMENT
   if (['manager', 'team_leader'].includes(userRole)) {
@@ -120,30 +123,47 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
     }
     if (searchParams.source && searchParams.source !== 'all') q = q.ilike("source", `%${searchParams.source}%`)
     
-    // SERVER-SIDE SEARCH (Now restricted to Phone Number ONLY)
+    // SERVER-SIDE SEARCH (name, email, phone, or application #)
     if (searchParams.search) {
       const searchStr = searchParams.search.trim();
-      q = q.or(`name.ilike.%${searchStr}%,email.ilike.%${searchStr}%,phone.ilike.%${searchStr}%`)
+      q = q.or(`name.ilike.%${searchStr}%,email.ilike.%${searchStr}%,phone.ilike.%${searchStr}%,application_number.ilike.%${searchStr}%`)
     }
 
     if (searchParams.date_range && searchParams.date_range !== 'all') {
-      const today = new Date()
-      today.setHours(0, 0, 0, 0) 
+      const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000
+      const nowIST = new Date(Date.now() + IST_OFFSET_MS)
+      const startOfTodayMs = Date.UTC(
+        nowIST.getUTCFullYear(),
+        nowIST.getUTCMonth(),
+        nowIST.getUTCDate(),
+        0, 0, 0, 0
+      ) - IST_OFFSET_MS
 
       if (searchParams.date_range === 'today') {
-        q = q.gte('created_at', today.toISOString())
+        q = q.gte('created_at', new Date(startOfTodayMs).toISOString())
       } else if (searchParams.date_range === 'yesterday') {
-        const yesterday = new Date(today)
-        yesterday.setDate(yesterday.getDate() - 1)
-        q = q.gte('created_at', yesterday.toISOString()).lt('created_at', today.toISOString())
+        const startOfYesterdayMs = startOfTodayMs - 24 * 60 * 60 * 1000
+        q = q.gte('created_at', new Date(startOfYesterdayMs).toISOString()).lt('created_at', new Date(startOfTodayMs).toISOString())
+      } else if (searchParams.date_range === 'this_week') {
+        const dayOfWeek = nowIST.getUTCDay()
+        const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1
+        const startOfWeekMs = startOfTodayMs - diffToMonday * 24 * 60 * 60 * 1000
+        q = q.gte('created_at', new Date(startOfWeekMs).toISOString())
       } else if (searchParams.date_range === 'this_month') {
-        const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1)
-        q = q.gte('created_at', startOfMonth.toISOString())
+        const startOfMonthMs = Date.UTC(
+          nowIST.getUTCFullYear(),
+          nowIST.getUTCMonth(),
+          1, 0, 0, 0, 0
+        ) - IST_OFFSET_MS
+        q = q.gte('created_at', new Date(startOfMonthMs).toISOString())
       } else if (searchParams.date_range === 'custom' && searchParams.from) {
-        const fromDate = new Date(searchParams.from)
-        const toDate = searchParams.to ? new Date(searchParams.to) : new Date(fromDate)
-        toDate.setHours(23, 59, 59, 999)
-        q = q.gte('created_at', fromDate.toISOString()).lte('created_at', toDate.toISOString())
+        if (/^\d{4}-\d{2}-\d{2}$/.test(searchParams.from)) {
+          q = q.gte('created_at', getISTDayStartISO(searchParams.from))
+        }
+        const toParam = searchParams.to && /^\d{4}-\d{2}-\d{2}$/.test(searchParams.to) ? searchParams.to : searchParams.from
+        if (/^\d{4}-\d{2}-\d{2}$/.test(toParam)) {
+          q = q.lte('created_at', getISTDayEndISO(toParam))
+        }
       }
     }
     return q
@@ -157,7 +177,10 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
   query = query.order(sortField, { ascending: sortDir })
   query = query.range(rangeFrom, rangeTo)
 
-  const todayDate = new Date().toISOString().split('T')[0]
+  const todayDate = getISTDateString()
+  const todayStartISO = getISTDayStartISO(todayDate)
+  const yesterdayDate = getISTDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+  const yesterdayStartISO = getISTDayStartISO(yesterdayDate)
 
   // 6. PARALLEL FETCHING
   const [
@@ -165,7 +188,9 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
     countResponse,
     telecallersResponse,
     unassignedResponse,
-    attendanceResponse
+    attendanceResponse,
+    leadsTodayResponse,
+    leadsYesterdayResponse,
   ] = await Promise.all([
     query,
     countQuery, 
@@ -176,13 +201,25 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
         .eq("is_active", true),
     supabase.from("leads")
         .select("id", { count: "exact", head: true })
-        .eq("tenant_id", tenantId) 
+        .eq("tenant_id", tenantId)
+        .is("deleted_at", null)
         .is("assigned_to", null),
     supabase.from("attendance")
         .select("user_id")
         .eq("tenant_id", tenantId) 
         .eq("date", todayDate)
-        .not("check_in", "is", null)
+        .not("check_in", "is", null),
+    supabase.from("leads")
+        .select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId)
+        .is("deleted_at", null)
+        .gte("created_at", todayStartISO),
+    supabase.from("leads")
+        .select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId)
+        .is("deleted_at", null)
+        .gte("created_at", yesterdayStartISO)
+        .lt("created_at", todayStartISO),
   ])
 
   if (leadsResponse.error) {
@@ -194,6 +231,21 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
   const telecallers = telecallersResponse.data || [];
   const unassignedLeads = unassignedResponse.count || 0;
   const attendanceData = attendanceResponse.data || [];
+  const leadsToday = leadsTodayResponse.count || 0;
+  const leadsYesterday = leadsYesterdayResponse.count || 0;
+
+  const deltaPct = leadsYesterday > 0
+    ? Math.round(((leadsToday - leadsYesterday) / leadsYesterday) * 100)
+    : null;
+  const poolTrendLabel = deltaPct !== null
+    ? `${deltaPct >= 0 ? "+" : ""}${deltaPct}%`
+    : `${leadsToday} today`;
+  const poolComparisonLabel = deltaPct !== null
+    ? `vs yesterday (${leadsToday} today)`
+    : "new today (IST)";
+  const activeAgentPct = telecallers.length > 0
+    ? Math.round((attendanceData.length / telecallers.length) * 100)
+    : 0;
 
   const telecallerStatus: Record<string, boolean> = {}
   attendanceData.forEach((rec: any) => { telecallerStatus[rec.user_id] = true })
@@ -205,35 +257,39 @@ async function LeadsContent({ searchParams }: { searchParams: SearchParams }) {
           title="Total Filtered Leads" 
           value={totalLeads} 
           icon={<FileSpreadsheet className="h-5 w-5 text-blue-600 dark:text-blue-400" />} 
-          trend="+18%"
-          trendUp={true}
-          comparison="vs last week"
+          trend={poolTrendLabel}
+          trendUp={(deltaPct ?? 0) >= 0}
+          comparison={poolComparisonLabel}
           sparklinePath="M 0 25 C 20 15, 30 18, 50 10 C 70 8, 80 5, 100 2"
           sparklineColor="text-blue-500"
           bgGradient="from-blue-500 to-indigo-500"
         />
-        <StatsCard 
-          title="Company Unassigned Pool" 
-          value={unassignedLeads} 
-          icon={<UserPlus className="h-5 w-5 text-amber-600 dark:text-amber-400" />} 
-          trend="-4%"
-          trendUp={false}
-          comparison="vs yesterday"
-          sparklinePath="M 0 5 C 20 8, 30 15, 50 12 C 70 10, 80 20, 100 22"
-          sparklineColor="text-amber-500"
-          bgGradient="from-amber-500 to-orange-500"
-        />
-        <StatsCard 
-          title="Active Team Agents" 
-          value={`${attendanceData.length} / ${telecallers.length}`} 
-          icon={<UserPlus className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />} 
-          trend="+12%"
-          trendUp={true}
-          comparison="active today"
-          sparklinePath="M 0 20 C 20 10, 40 25, 60 12 C 80 18, 90 8, 100 5"
-          sparklineColor="text-emerald-500"
-          bgGradient="from-emerald-500 to-teal-500"
-        />
+        <Link href="/admin/leads?assigned_to=unassigned" className="block">
+          <StatsCard 
+            title="Company Unassigned Pool" 
+            value={unassignedLeads} 
+            icon={<UserPlus className="h-5 w-5 text-amber-600 dark:text-amber-400" />} 
+            trend={unassignedLeads > 0 ? "Needs Routing" : "All Assigned"}
+            trendUp={unassignedLeads === 0}
+            comparison="click to filter & route →"
+            sparklinePath="M 0 5 C 20 8, 30 15, 50 12 C 70 10, 80 20, 100 22"
+            sparklineColor="text-amber-500"
+            bgGradient="from-amber-500 to-orange-500"
+          />
+        </Link>
+        <Link href="/admin/calls" className="block">
+          <StatsCard 
+            title="Active Team Agents" 
+            value={`${attendanceData.length} / ${telecallers.length}`} 
+            icon={<UserPlus className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />} 
+            trend={`${activeAgentPct}%`}
+            trendUp={activeAgentPct >= 50}
+            comparison="checked in today · view calls →"
+            sparklinePath="M 0 20 C 20 10, 40 25, 60 12 C 80 18, 90 8, 100 5"
+            sparklineColor="text-emerald-500"
+            bgGradient="from-emerald-500 to-teal-500"
+          />
+        </Link>
       </div>
 
       <Card className="sticky top-16 z-20 shadow-md border-slate-200/85 dark:border-slate-850 bg-white/90 dark:bg-slate-900/95 backdrop-blur-md overflow-hidden rounded-2xl">

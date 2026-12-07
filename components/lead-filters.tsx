@@ -123,7 +123,7 @@ export function LeadFilters({ telecallers, telecallerStatus }: LeadFiltersProps)
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 h-3.5 w-3.5" />
           )}
           <Input 
-            placeholder="Search phone number..." 
+            placeholder="Search name, phone, email, app #..." 
             value={inputValue} 
             onChange={(e) => setInputValue(e.target.value)} 
             className="pl-9 h-9 rounded-full bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:border-slate-350 dark:hover:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus-visible:ring-blue-500 transition-colors" 
@@ -184,6 +184,7 @@ export function LeadFilters({ telecallers, telecallerStatus }: LeadFiltersProps)
           </SelectTrigger>
           <SelectContent className="rounded-xl">
             <SelectItem value="all" className="rounded-lg text-xs">All Sources</SelectItem>
+            <SelectItem value="other" className="rounded-lg text-xs">IVR / Other</SelectItem>
             <SelectItem value="website" className="rounded-lg text-xs">Website</SelectItem>
             <SelectItem value="referral" className="rounded-lg text-xs">Referral</SelectItem>
             <SelectItem value="campaign" className="rounded-lg text-xs">Campaign</SelectItem>
@@ -204,6 +205,7 @@ export function LeadFilters({ telecallers, telecallerStatus }: LeadFiltersProps)
               <SelectItem value="all" className="rounded-lg text-xs">All Time</SelectItem>
               <SelectItem value="today" className="rounded-lg text-xs">Today</SelectItem>
               <SelectItem value="yesterday" className="rounded-lg text-xs">Yesterday</SelectItem>
+              <SelectItem value="this_week" className="rounded-lg text-xs">This Week</SelectItem>
               <SelectItem value="this_month" className="rounded-lg text-xs">This Month</SelectItem>
               <SelectItem value="custom" className="rounded-lg text-xs">Custom Range</SelectItem>
             </SelectContent>

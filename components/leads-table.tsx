@@ -21,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
 import { LeadStatusDialog } from "@/components/lead-status-dialog"
+import { classifySentiment } from "@/components/lead-status-updater"
 import { sendBulkCampaign } from "@/app/actions/campaigns"
 import { toast } from "sonner"
 import { QuickActions } from "@/components/quick-actions"
@@ -49,6 +50,11 @@ import { cn } from "@/lib/utils"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTenant, useMasterStatuses } from "@/context/tenant-provider"
 import { MASTER_STATUSES } from "@/lib/lead-statuses"
+import {
+  DuplicateGroup,
+  scanTenantDuplicatesAction,
+  softDeleteLeadsAction,
+} from "@/app/actions/leads-management"
 
 const MAX_LEAD_CAP = 450; 
 
@@ -79,7 +85,7 @@ const KANBAN_COLUMNS: KanbanColumn[] = [
   { id: 'contacted', title: 'Contacted', color: 'bg-yellow-500' },
   { id: 'Interested', title: 'Interested', color: 'bg-orange-500' },
   { id: 'Documents_Sent', title: 'Docs Sent', color: 'bg-purple-500' },
-  { id: 'Login', title: 'Login', color: 'bg-indigo-500' },
+  { id: 'Login Done', title: 'Login Done', color: 'bg-indigo-500' },
   { id: 'follow_up', title: 'Follow Up', color: 'bg-pink-500' },
   { id: 'Disbursed', title: 'Disbursed', color: 'bg-green-600' },
   { id: 'nr', title: 'Not Reachable', color: 'bg-gray-400' },
@@ -90,30 +96,7 @@ const KANBAN_COLUMNS: KanbanColumn[] = [
   { id: 'not_eligible', title: 'Not Eligible', color: 'bg-red-900' },
 ]
 
-const parseCSV = (text: string) => {
-  const lines = text.split('\n').filter(l => l.trim());
-  const headers = lines[0].split(',').map(h => h.trim().replace(/"/g, '').toLowerCase());
-  
-  return lines.slice(1).map(line => {
-    const values = line.split(',').map(v => v.trim().replace(/"/g, ''));
-    const entry: any = {};
-    headers.forEach((h, i) => {
-      if (h.includes('name')) entry.name = values[i];
-      else if (h.includes('email')) entry.email = values[i];
-      else if (h.includes('phone') || h.includes('contact')) entry.phone = values[i];
-      else if (h.includes('amount')) entry.loan_amount = parseFloat(values[i]) || 0;
-      else if (h.includes('type')) entry.loan_type = values[i];
-      else if (h.includes('company')) entry.company = values[i];
-      else if (h.includes('source')) entry.source = values[i];
-      else if (h.includes('city')) entry.city = values[i];
-      else if (h.includes('notes')) entry.notes = values[i];
-    });
-    entry.status = entry.status || 'new';
-    entry.priority = entry.priority || 'medium';
-    entry.created_at = new Date().toISOString();
-    return entry;
-  });
-};
+const isRowStale = isStale;
 
 interface Lead {
   id: string
@@ -257,42 +240,11 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
   }, [availableStatuses])
 
   const handleExportAll = (status: string) => {
-    window.location.href = `/api/admin/leads/export?status=${status}`;
+    const params = new URLSearchParams(window.location.search);
+    if (status && status !== 'all') params.set('status', status);
+    else if (status === 'all') params.delete('status');
+    window.location.href = `/api/admin/leads/export?${params.toString()}`;
   }
-
-  // 1. Protected Debounce Sync state
-  const [inputValue, setInputValue] = useState(searchParams.get("search") || "")
-  const lastPushedValue = useRef(searchParams.get("search") || "")
-  
-  // 2. Sync from URL to input (ONLY if updated by the top search bar)
-  useEffect(() => {
-    const currentUrlSearch = searchParams.get("search") || "";
-    if (currentUrlSearch !== lastPushedValue.current) {
-      setInputValue(currentUrlSearch);
-      lastPushedValue.current = currentUrlSearch;
-    }
-  }, [searchParams]);
-
-  // 3. Debounce local state to URL
-  useEffect(() => {
-    if (inputValue === lastPushedValue.current) return;
-
-    const timer = setTimeout(() => {
-      lastPushedValue.current = inputValue;
-      
-      const params = new URLSearchParams(window.location.search);
-      if (inputValue) params.set("search", inputValue);
-      else params.delete("search");
-      
-      params.set("page", "1");
-
-      startTransition(() => {
-        router.push(`${pathname}?${params.toString()}`, { scroll: false });
-      });
-    }, 500);
-
-    return () => clearTimeout(timer);
-  }, [inputValue, pathname, router]);
 
   const createQueryString = useCallback((name: string, value: string) => {
     const params = new URLSearchParams(searchParams.toString())
@@ -320,10 +272,10 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
   const sortDirection = searchParams.get('dir') || 'desc'
   
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>({
-    name: true, contact: false, company: false, status: true,
+    name: true, contact: true, company: false, status: true,
     notes: true, priority: false, score: true, created: true,
     lastContacted: true, loanAmount: true, loanType: false, 
-    source: false, tags: true, assignedTo: true, actions: false
+    source: false, tags: false, assignedTo: true, actions: false
   })
 
   const [selectedLeads, setSelectedLeads] = useState<string[]>([])
@@ -350,11 +302,11 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
     enabled: false, method: 'round-robin', criteria: '',
     reassignNR: false, reassignInterested: false 
   })
-  const [isImportOpen, setIsImportOpen] = useState(false)
-  const [importing, setImporting] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string>("")
   const [errorMessage, setErrorMessage] = useState<string>("")
-  const [duplicates, setDuplicates] = useState<any[]>([])
+  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([])
+  const [duplicateSummary, setDuplicateSummary] = useState({ totalGroups: 0, totalExtraRows: 0, scannedLeads: 0 })
+  const [scanningDuplicates, setScanningDuplicates] = useState(false)
   const [showDuplicatesDialog, setShowDuplicatesDialog] = useState(false)
 
   const calculateLeadScore = (lead: Lead): number => {
@@ -373,8 +325,9 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
       else if (daysOld <= 30) score += 5
     }
     const statusScores: Record<string, number> = {
-      'Interested': 20, 'Documents_Sent': 18, 'Login': 15, 'contacted': 12, 'follow_up': 10,
-      'nr':0, 'new': 8, 'Not_Interested': 2, 'not_eligible': 1, 'self_employed': 1, 'recycle_pool': 5, 'dead_bucket': 0
+      'Disbursed': 25, 'Approved': 22, 'Transferred to KYC': 20, 'Interested': 20,
+      'Login Done': 19, 'Login': 19, 'Documents_Sent': 18, 'contacted': 12, 'follow_up': 10,
+      'nr': 0, 'new': 8, 'Not_Interested': 2, 'not_eligible': 1, 'self_employed': 1, 'recycle_pool': 5, 'dead_bucket': 0
     }
     score += statusScores[lead.status] || 5
     if (lead.priority === 'high') score += 15
@@ -439,73 +392,55 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
     }
   };
 
-  const detectDuplicates = () => {
-    const phoneMap = new Map<string, Lead[]>()
-    const emailMap = new Map<string, Lead[]>()
-    enrichedLeads.forEach(lead => {
-      if (lead.phone) {
-        if (!phoneMap.has(lead.phone)) phoneMap.set(lead.phone, [])
-        phoneMap.get(lead.phone)!.push(lead)
-      }
-      if (lead.email) {
-        if (!emailMap.has(lead.email)) emailMap.set(lead.email, [])
-        emailMap.get(lead.email)!.push(lead)
-      }
-    })
-    const dups: any[] = []
-    phoneMap.forEach((leads, phone) => {
-      if (leads.length > 1) dups.push({ type: 'phone', value: phone, leads })
-    })
-    emailMap.forEach((leads, email) => {
-      if (leads.length > 1) dups.push({ type: 'email', value: email, leads })
-    })
-    setDuplicates(dups)
-    setShowDuplicatesDialog(true)
+  const detectDuplicates = async () => {
+    setScanningDuplicates(true);
+    setShowDuplicatesDialog(true);
+    const res = await scanTenantDuplicatesAction();
+    setScanningDuplicates(false);
+    if (res.error) {
+      toast.error(res.error);
+      return;
+    }
+    setDuplicates(res.groups);
+    setDuplicateSummary({
+      totalGroups: res.totalGroups,
+      totalExtraRows: res.totalExtraRows,
+      scannedLeads: res.scannedLeads,
+    });
   }
 
   const handleBulkResolveDuplicates = async () => {
     if (duplicates.length === 0) return;
 
-    const idsToUpdate = new Set<string>();
-
+    const idsToArchive = new Set<string>();
     duplicates.forEach(group => {
-        const sortedLeads = [...group.leads].sort((a: Lead, b: Lead) => 
-            new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        );
-        for (let i = 1; i < sortedLeads.length; i++) {
-            idsToUpdate.add(sortedLeads[i].id);
+      // group.leads is already sorted: protected/newest first (index 0 kept)
+      for (let i = 1; i < group.leads.length; i++) {
+        if (!group.leads[i].protected) {
+          idsToArchive.add(group.leads[i].id);
         }
+      }
     });
 
-    if (idsToUpdate.size === 0) {
-        alert("No duplicates found to update.");
-        return;
+    if (idsToArchive.size === 0) {
+      toast.info("All older duplicates are in active/protected stages and were preserved.");
+      return;
     }
 
-    if (!confirm(`This will move ${idsToUpdate.size} older duplicates to 'Dead Bucket'. The newest leads will remain active. Continue?`)) {
-        return;
+    if (!confirm(`Archive ${idsToArchive.size} older non-active duplicate lead(s)? The newest/active record for each phone number will be kept.`)) {
+      return;
     }
 
-    try {
-        const { error } = await supabase
-            .from('leads')
-            .update({ 
-                status: 'dead_bucket',
-                last_contacted: new Date().toISOString(),
-                notes: 'System: Auto-resolved duplicate (kept newest version).' 
-            }) 
-            .in('id', Array.from(idsToUpdate));
-
-        if (error) throw error;
-
-        setSuccessMessage(`Successfully moved ${idsToUpdate.size} duplicates to Dead Bucket.`);
-        setShowDuplicatesDialog(false);
-        router.refresh();
-        
-    } catch (error: any) {
-        console.error("Error updating duplicates:", error);
-        setErrorMessage(error.message || "Failed to update duplicates.");
+    const res = await softDeleteLeadsAction(Array.from(idsToArchive));
+    if (!res.success) {
+      setErrorMessage(res.error || "Failed to clean duplicates.");
+      return;
     }
+
+    toast.success(`Archived ${res.deletedCount} duplicate lead(s).`);
+    setSuccessMessage(`Archived ${res.deletedCount} duplicate lead(s) (newest/active kept).`);
+    setShowDuplicatesDialog(false);
+    router.refresh();
   }
 
   const exportToCSV = () => {
@@ -563,7 +498,7 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
       id: Date.now().toString(),
       name: filterName,
       filters: {
-        searchTerm: inputValue, statusFilter, priorityFilter, assignedToFilter,
+        searchTerm: searchParams.get("search") || "", statusFilter, priorityFilter, assignedToFilter,
         sourceFilter
       }
     }
@@ -651,7 +586,7 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
             assigned_by: assignedById,
             assigned_at: new Date().toISOString(),
             status: 'new', 
-            last_contacted: new Date().toISOString()
+            last_contacted: null
           })
           .eq("id", leadId)
       })
@@ -720,53 +655,78 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
     }
   }
 
-  const handleBulkDelete = async () => {
-    if (selectedLeads.length === 0) return
-    
-    if (!confirm(`Are you sure you want to delete ${selectedLeads.length} leads? This action cannot be undone.`)) {
-        return;
+  const handleDeleteLeadIds = async (idsToDelete: string[], confirmMsg?: string) => {
+    if (idsToDelete.length === 0) return;
+    if (!confirm(confirmMsg || `Are you sure you want to remove ${idsToDelete.length} lead(s)?`)) {
+      return;
     }
 
-    try {
-        const { error, count } = await supabase
-            .from('leads')
-            .delete({ count: 'exact' })
-            .in('id', selectedLeads)
-
-        if (error) throw error
-
-        if (count === 0) {
-            setErrorMessage("Operation successful but 0 leads were deleted. Check permissions.");
-        } else {
-            setSelectedLeads([])
-            setSuccessMessage(`Successfully deleted ${count} leads.`)
-            router.refresh()
-        }
-    } catch (error) {
-        console.error("Error deleting leads:", error)
-        setErrorMessage("Failed to delete leads")
+    const res = await softDeleteLeadsAction(idsToDelete);
+    if (!res.success) {
+      toast.error(res.error || "Failed to delete leads");
+      setErrorMessage(res.error || "Failed to delete leads");
+      return;
     }
+
+    setSelectedLeads(prev => prev.filter(id => !idsToDelete.includes(id)));
+    setDuplicates(prev =>
+      prev
+        .map(g => ({ ...g, leads: g.leads.filter(l => !idsToDelete.includes(l.id)) }))
+        .filter(g => g.leads.length > 1)
+    );
+    toast.success(`Removed ${res.deletedCount} lead(s).`);
+    setSuccessMessage(`Removed ${res.deletedCount} lead(s).`);
+    router.refresh();
   }
+
+  const handleBulkDelete = () => handleDeleteLeadIds(selectedLeads);
 
   const handleAutoAssignLeads = async () => {
     if (!autoAssignRules.enabled || telecallers.length === 0) return
 
     try {
       const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error("Unauthorized")
+      const { data: profile } = await supabase.from("users").select("tenant_id").eq("id", user.id).single()
+      const tenantId = profile?.tenant_id
+      if (!tenantId) throw new Error("Workspace configuration missing")
+
       const now = new Date()
+
+      // Fetch real per-agent load from DB instead of current 40-row page
+      const { data: assignedLoadRows } = await supabase
+        .from("leads")
+        .select("assigned_to")
+        .eq("tenant_id", tenantId)
+        .not("assigned_to", "is", null)
+        .neq("status", "dead_bucket")
+        .limit(5000)
+
+      const dbLoadMap: Record<string, number> = {}
+      for (const row of assignedLoadRows || []) {
+        if (row.assigned_to) dbLoadMap[row.assigned_to] = (dbLoadMap[row.assigned_to] || 0) + 1
+      }
 
       const activeTelecallers = telecallers.filter(tc => {
         const isOnline = telecallerStatus[tc.id] === true
-        const currentLoad = enrichedLeads.filter(l => l.assigned_to === tc.id).length
+        const currentLoad = dbLoadMap[tc.id] || 0
         return isOnline && currentLoad < MAX_LEAD_CAP
       })
 
       if (activeTelecallers.length === 0) {
-        alert(`No available telecallers found (Online and <${MAX_LEAD_CAP} leads).`)
+        toast.info(`No available telecallers found (Online and <${MAX_LEAD_CAP} leads).`)
         return
       }
 
-      const unassignedLeads = enrichedLeads.filter(l => !l.assigned_to && l.status !== 'dead_bucket')
+      const { data: dbUnassigned } = await supabase
+        .from("leads")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .is("assigned_to", null)
+        .neq("status", "dead_bucket")
+        .limit(500)
+
+      const unassignedLeads = (dbUnassigned || []) as Lead[]
 
       let leadsToReassign: Lead[] = []
       
@@ -801,7 +761,7 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
       });
 
       if (uniqueLeadsToProcess.length === 0) {
-        alert('No leads found matching criteria (Unassigned or Stale) for processing.')
+        toast.info('No leads found matching criteria (Unassigned or Stale) for processing.')
         return
       }
       
@@ -811,7 +771,7 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
 
       const leadCounts = activeTelecallers.map(tc => ({
           id: tc.id,
-          count: enrichedLeads.filter(l => l.assigned_to === tc.id).length
+          count: dbLoadMap[tc.id] || 0
       }));
       
       let roundRobinIndex = 0; 
@@ -871,19 +831,19 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
             .from("leads")
             .update({
                 status: 'new',
-                last_contacted: new Date().toISOString()
+                last_contacted: null
             })
             .in("id", reassignedLeadIds);
         
         if (error) console.error("Error resetting status for reassigned leads:", error);
       }
 
-      alert(`Auto-assign complete. Leads distributed to ${activeTelecallers.length} agents under capacity.`)
+      toast.success(`Auto-assign complete. Leads distributed to ${activeTelecallers.length} agents under capacity.`)
       router.refresh()
       
     } catch (error) {
       console.error("Error auto-assigning leads:", error)
-      alert("Error occurred during assignment. Check console.")
+      toast.error("Error occurred during assignment. Check console.")
     }
   }
 
@@ -965,18 +925,24 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
         await supabase.from("notes").insert({
             lead_id: selectedLead.id,
             note: note,
+            content: note,
             note_type: "status_change"
           })
       }
 
       if (newStatus === "follow_up" && callbackDate) {
+        const { data: { user } } = await supabase.auth.getUser()
+        const followUpPayload: Record<string, any> = {
+          lead_id: selectedLead.id,
+          scheduled_at: callbackDate,
+          status: "pending",
+          title: `Follow-up: ${selectedLead.name}`,
+        }
+        if (user?.id) followUpPayload.user_id = user.id
+
         const { error: followUpError } = await supabase
           .from("follow_ups")
-          .insert({
-            lead_id: selectedLead.id,
-            scheduled_date: callbackDate,
-            status: "scheduled"
-          })
+          .insert(followUpPayload)
         if (followUpError) throw followUpError
         updateData.follow_up_date = callbackDate
       }
@@ -1058,35 +1024,6 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
     e.preventDefault();
     const leadId = e.dataTransfer.getData("leadId");
     await handleStatusChange(leadId, newStatus);
-  };
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setImporting(true);
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const text = evt.target?.result as string;
-        const parsedLeads = parseCSV(text);
-        
-        if (parsedLeads.length === 0) throw new Error("No valid leads found in CSV");
-
-        const { error } = await supabase.from('leads').insert(parsedLeads);
-        if (error) throw error;
-
-        alert(`Successfully imported ${parsedLeads.length} leads!`);
-        setIsImportOpen(false);
-        router.refresh()
-      } catch (err: any) {
-        alert("Import failed: " + err.message);
-        console.error(err);
-      } finally {
-        setImporting(false);
-      }
-    };
-    reader.readAsText(file);
   };
 
   const toggleLeadSelection = (leadId: string) => {
@@ -1186,26 +1123,28 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
           <button
             key={tab.id}
             onClick={() => {
+              const applyTabFilters = (updates: Record<string, string>) => {
+                const params = new URLSearchParams(window.location.search)
+                Object.entries(updates).forEach(([k, v]) => {
+                  if (v && v !== 'all') params.set(k, v)
+                  else params.delete(k)
+                })
+                params.set('page', '1')
+                startTransition(() => {
+                  router.push(`${pathname}?${params.toString()}`, { scroll: false })
+                })
+              }
+
               if (tab.id === 'all') {
-                handleFilterChange('status', 'all')
-                handleFilterChange('priority', 'all')
-                handleFilterChange('assigned_to', 'all')
+                applyTabFilters({ status: 'all', priority: 'all', assigned_to: 'all' })
               } else if (tab.id === 'follow_ups') {
-                handleFilterChange('status', 'follow_up')
-                handleFilterChange('priority', 'all')
-                handleFilterChange('assigned_to', 'all')
+                applyTabFilters({ status: 'follow_up', priority: 'all', assigned_to: 'all' })
               } else if (tab.id === 'hot_no_contact') {
-                handleFilterChange('status', 'new')
-                handleFilterChange('priority', 'high')
-                handleFilterChange('assigned_to', 'all')
+                applyTabFilters({ status: 'new', priority: 'high', assigned_to: 'all' })
               } else if (tab.id === 'unassigned') {
-                handleFilterChange('status', 'all')
-                handleFilterChange('priority', 'all')
-                handleFilterChange('assigned_to', 'unassigned')
+                applyTabFilters({ status: 'all', priority: 'all', assigned_to: 'unassigned' })
               } else if (tab.id === 'recycle') {
-                handleFilterChange('status', 'recycle_pool')
-                handleFilterChange('priority', 'all')
-                handleFilterChange('assigned_to', 'all')
+                applyTabFilters({ status: 'recycle_pool', priority: 'all', assigned_to: 'all' })
               }
             }}
             className={cn(
@@ -1226,63 +1165,11 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
         ))}
       </div>
 
-      {/* Controls Bar */}
-      <div className="flex flex-col lg:flex-row gap-4 items-start lg:items-center justify-between p-4 bg-slate-50/50 dark:bg-slate-900/20">
-        <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center w-full lg:w-auto">
-          <div className="relative w-full sm:w-64">
-            {isPending ? (
-               <Loader2 className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground animate-spin" />
-            ) : (
-               <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-            )}
-            <Input
-              placeholder="Search phone number..."
-              value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
-              className="pl-8"
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Select value={statusFilter} onValueChange={(v) => handleFilterChange('status', v)}>
-              <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Status</SelectItem>
-                {availableStatuses.map(status => (
-                    <SelectItem key={status.value} value={status.value}>{status.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={priorityFilter} onValueChange={(v) => handleFilterChange('priority', v)}>
-              <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Priority" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Priority</SelectItem>
-                <SelectItem value="high">High</SelectItem>
-                <SelectItem value="medium">Medium</SelectItem>
-                <SelectItem value="low">Low</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={assignedToFilter} onValueChange={(v) => handleFilterChange('assigned_to', v)}>
-              <SelectTrigger className="w-[160px]">
-                <SelectValue placeholder="Assigned To" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Assignees</SelectItem>
-                <SelectItem value="unassigned">Unassigned</SelectItem>
-                {telecallers.map((tc) => (
-                  <SelectItem key={tc.id} value={tc.id}>{tc.full_name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2 w-full lg:w-auto">
+      {/* Controls Bar (unified single toolbar — primary filters live in LeadFilters above) */}
+      <div className="flex flex-wrap gap-2 items-center justify-between px-4 py-3 bg-slate-50/50 dark:bg-slate-900/20 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
             {/* View Switcher */}
-            <div className="flex bg-muted rounded-md p-1 mr-2 items-center">
+            <div className="flex bg-muted rounded-md p-1 items-center">
                 <Button 
                 variant={viewMode === 'table' ? 'secondary' : 'ghost'} 
                 size="sm" 
@@ -1301,9 +1188,12 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                 </Button>
             </div>
 
-            <Button variant="outline" size="sm" onClick={() => setIsImportOpen(true)}>
-                <Upload className="h-4 w-4 mr-2" /> Import
-            </Button>
+            <span className="text-xs text-slate-500 hidden sm:inline">
+              {totalLeads.toLocaleString()} matching lead{totalLeads === 1 ? '' : 's'}
+            </span>
+        </div>
+
+        <div className="flex flex-wrap gap-2 items-center">
 
           {/* Fixed Dropdown Trigger */}
           <DropdownMenu>
@@ -1384,8 +1274,8 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Button variant="outline" size="sm" onClick={detectDuplicates}>
-            <AlertTriangle className="h-4 w-4 mr-2" />
+          <Button variant="outline" size="sm" onClick={detectDuplicates} disabled={scanningDuplicates}>
+            {scanningDuplicates ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <AlertTriangle className="h-4 w-4 mr-2" />}
             Duplicates
           </Button>
 
@@ -1593,6 +1483,7 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                     </TableHead>
                     )}
                     {visibleColumns.status && <TableHead>Status</TableHead>}
+                    {visibleColumns.assignedTo && <TableHead>Assigned To</TableHead>}
                     {visibleColumns.priority && <TableHead>Priority</TableHead>}
                     {visibleColumns.score && (
                     <TableHead className="cursor-pointer" onClick={() => handleSort('lead_score')}>
@@ -1629,7 +1520,6 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                     {visibleColumns.notes && <TableHead>Notes</TableHead>}                  
                     {visibleColumns.loanType && <TableHead>Loan Type</TableHead>}
                     {visibleColumns.source && <TableHead>Source</TableHead>}
-                    {visibleColumns.assignedTo && <TableHead>Assigned To</TableHead>}
                     {visibleColumns.tags && <TableHead>Tags</TableHead>}
                     {visibleColumns.actions && <TableHead className="w-20">Actions</TableHead>}
                 </TableRow>
@@ -1659,14 +1549,14 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                                     value={lead.name} 
                                     onSave={(val) => handleInlineUpdate(lead.id, 'name', val)} 
                                 />
-                                {lead.score && lead.score >= 50 && (
+                                {lead.lead_score && lead.lead_score >= 50 && (
                                     <TooltipProvider>
                                         <Tooltip>
                                             <TooltipTrigger>
                                                 <Flame className="h-4 w-4 text-orange-500 animate-pulse" />
                                             </TooltipTrigger>
                                             <TooltipContent>
-                                                <p>Hot Prospect (Score: {lead.score})</p>
+                                                <p>Hot Prospect (Score: {lead.lead_score})</p>
                                             </TooltipContent>
                                         </Tooltip>
                                     </TooltipProvider>
@@ -1724,6 +1614,21 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                             <SelectContent className="rounded-xl">
                                 {availableStatuses.map(status => (
                                     <SelectItem key={status.value} value={status.value} className="rounded-lg text-xs">{status.label}</SelectItem>
+                                ))}
+                            </SelectContent>
+                            </Select>
+                        </TableCell>
+                        )}
+                        {visibleColumns.assignedTo && (
+                        <TableCell>
+                            <Select value={lead.assigned_to || "unassigned"} onValueChange={(value) => handleAssignLead(lead.id, value)}>
+                            <SelectTrigger className="w-36 h-7 text-[11px] font-semibold bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-850 hover:bg-slate-100 dark:hover:bg-slate-900 text-xs rounded-full">
+                                <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent className="rounded-xl">
+                                <SelectItem value="unassigned" className="rounded-lg text-xs">Unassigned</SelectItem>
+                                {telecallers.map((tc) => (
+                                <SelectItem key={tc.id} value={tc.id} className="rounded-lg text-xs">{tc.full_name}</SelectItem>
                                 ))}
                             </SelectContent>
                             </Select>
@@ -1830,21 +1735,6 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                         {visibleColumns.source && (
                         <TableCell>
                             <Badge variant="outline" className="text-xs font-medium rounded-md">{getSafeValue(lead.source, 'N/A')}</Badge>
-                        </TableCell>
-                        )}
-                        {visibleColumns.assignedTo && (
-                        <TableCell>
-                            <Select value={lead.assigned_to || "unassigned"} onValueChange={(value) => handleAssignLead(lead.id, value)}>
-                            <SelectTrigger className="w-36 h-7 text-[11px] font-semibold bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-850 hover:bg-slate-100 dark:hover:bg-slate-900 text-xs rounded-full">
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent className="rounded-xl">
-                                <SelectItem value="unassigned" className="rounded-lg text-xs">Unassigned</SelectItem>
-                                {telecallers.map((tc) => (
-                                <SelectItem key={tc.id} value={tc.id} className="rounded-lg text-xs">{tc.full_name}</SelectItem>
-                                ))}
-                            </SelectContent>
-                            </Select>
                         </TableCell>
                         )}
                         {visibleColumns.tags && (
@@ -1982,7 +1872,7 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
                                     Send WhatsApp
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
-                                <DropdownMenuItem className="text-red-600 rounded-lg" onClick={() => { setSelectedLeads([lead.id]); handleBulkDelete(); }}>
+                                <DropdownMenuItem className="text-red-600 rounded-lg" onClick={() => handleDeleteLeadIds([lead.id], `Delete ${lead.name || "this lead"}?`)}>
                                     <Trash2 className="h-4 w-4 mr-2" />
                                     Delete Lead
                                 </DropdownMenuItem>
@@ -2243,26 +2133,6 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
         </DialogContent>
       </Dialog>
 
-      {/* CSV Import Dialog */}
-      <Dialog open={isImportOpen} onOpenChange={setIsImportOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Import Leads via CSV</DialogTitle>
-            <DialogDescription>
-              Upload a CSV file. First row must contain headers: Name, Phone, Email, Amount, etc.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid w-full max-w-sm items-center gap-1.5">
-            <Label htmlFor="csv_upload">Select File</Label>
-            <Input id="csv_upload" type="file" accept=".csv" onChange={handleFileUpload} disabled={importing} />
-          </div>
-          {importing && <p className="text-sm text-muted-foreground">Processing...</p>}
-          <DialogFooter>
-             <Button variant="outline" onClick={() => setIsImportOpen(false)}>Cancel</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <Dialog open={showAutoAssignDialog} onOpenChange={setShowAutoAssignDialog}>
         <DialogContent>
           <DialogHeader>
@@ -2324,45 +2194,79 @@ export function LeadsTable({ leads = [], telecallers = [], telecallerStatus = {}
       <Dialog open={showDuplicatesDialog} onOpenChange={setShowDuplicatesDialog}>
         <DialogContent className="max-w-4xl">
           <DialogHeader>
-            <DialogTitle>Duplicate Leads Detected</DialogTitle>
-            <DialogDescription>Found {duplicates.length} potential duplicate groups</DialogDescription>
+            <DialogTitle>Workspace Duplicate Leads Scan</DialogTitle>
+            <DialogDescription>
+              {scanningDuplicates
+                ? "Scanning all active leads in your workspace..."
+                : `Scanned ${duplicateSummary.scannedLeads.toLocaleString()} leads: found ${duplicateSummary.totalGroups.toLocaleString()} duplicate phone numbers (${duplicateSummary.totalExtraRows.toLocaleString()} extra rows${duplicateSummary.totalGroups > duplicates.length ? `, showing top ${duplicates.length}` : ""}).`}
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 max-h-96 overflow-y-auto">
-            {duplicates.map((dup, index) => (
-              <Card key={index}>
-                <CardHeader>
-                  <CardTitle className="text-sm">Duplicate {dup.type}: {dup.value}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-2">
-                    {dup.leads.map((lead: Lead) => (
-                      <div key={lead.id} className="flex items-center justify-between p-2 border rounded">
-                        <div>
-                          <div className="font-medium">{lead.name}</div>
-                          <div className="text-sm text-muted-foreground">{lead.phone} • {lead.email} • Created: {new Date(lead.created_at).toLocaleDateString()}</div>
+            {scanningDuplicates ? (
+              <div className="flex items-center justify-center py-12 gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-5 w-5 animate-spin" /> Scanning database...
+              </div>
+            ) : duplicates.length === 0 ? (
+              <div className="text-center py-10 text-sm text-muted-foreground">
+                No duplicate phone numbers found across your active leads!
+              </div>
+            ) : (
+              duplicates.map((dup, index) => (
+                <Card key={index}>
+                  <CardHeader className="py-3">
+                    <CardTitle className="text-sm font-mono">
+                      Phone: {dup.value} ({dup.leads.length} records)
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="space-y-2">
+                      {dup.leads.map((lead, idx) => (
+                        <div key={lead.id} className="flex items-center justify-between p-2 border rounded gap-2">
+                          <div className="min-w-0">
+                            <div className="font-medium flex items-center gap-2 flex-wrap">
+                              <span>{lead.name}</span>
+                              <Badge variant="outline" className="text-[10px]">{lead.status}</Badge>
+                              {idx === 0 && (
+                                <Badge className="text-[10px] bg-emerald-100 text-emerald-700 border-0">
+                                  Keep ({lead.protected ? "Active" : "Newest"})
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              {lead.phone} · Owner: {lead.agentName} · Created: {new Date(lead.created_at).toLocaleDateString()}
+                            </div>
+                          </div>
+                          <div className="flex gap-2 shrink-0">
+                            <Button size="sm" variant="outline" asChild>
+                              <Link href={`/admin/leads/${lead.id}`}><Eye className="h-3.5 w-3.5 mr-1" /> View</Link>
+                            </Button>
+                            {!lead.protected && (
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => handleDeleteLeadIds([lead.id], `Archive duplicate lead "${lead.name}" (${lead.phone})?`)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5 mr-1" /> Archive
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex gap-2">
-                          <Button size="sm" variant="outline" asChild>
-                            <Link href={`/admin/leads/${lead.id}`}><Eye className="h-4 w-4 mr-1" /> View</Link>
-                          </Button>
-                          <Button size="sm" variant="destructive"><Trash2 className="h-4 w-4 mr-1" /> Delete</Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              ))
+            )}
           </div>
           <DialogFooter className="sm:justify-between">
             <div className="text-xs text-muted-foreground self-center">
-                Review carefully before processing.
+                Protected active leads (`Login Done`, `Interested`, `Docs Sent`, etc.) are never archived.
             </div>
             <div className="flex gap-2">
                 <Button variant="outline" onClick={() => setShowDuplicatesDialog(false)}>Close</Button>
-                <Button variant="destructive" onClick={handleBulkResolveDuplicates}>
+                <Button variant="destructive" onClick={handleBulkResolveDuplicates} disabled={scanningDuplicates || duplicates.length === 0}>
                     <RefreshCw className="h-4 w-4 mr-2" />
-                    Mark Duplicates (Keep Newest)
+                    Archive Older Duplicates (Keep Newest/Active)
                 </Button>
             </div>
           </DialogFooter>
