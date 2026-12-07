@@ -1,728 +1,733 @@
-"use client"
+"use client";
 
-import type React from "react"
-import { useState, useEffect } from "react"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Badge } from "@/components/ui/badge"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Progress } from "@/components/ui/progress"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu"
-import { 
-  Upload, CheckCircle, AlertCircle, Download, 
-  Zap, ArrowRight, History, PieChart, Share2, Sparkles,
-  Search, Copy, Check, Phone, ChevronDown
-} from "lucide-react"
-import { createClient } from "@/lib/supabase/client"
-import { useRouter } from "next/navigation"
+import type React from "react";
+import { useState, useEffect, useMemo } from "react";
+import ExcelJS from "exceljs";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardFooter,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Progress } from "@/components/ui/progress";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuCheckboxItem,
+} from "@/components/ui/dropdown-menu";
+import {
+  Upload,
+  CheckCircle,
+  AlertCircle,
+  Download,
+  Zap,
+  ArrowRight,
+  History,
+  PieChart,
+  Share2,
+  Sparkles,
+  Search,
+  Copy,
+  Check,
+  Phone,
+  ChevronDown,
+  FileSpreadsheet,
+  ClipboardPaste,
+  Loader2,
+  Trash2,
+  RotateCcw,
+  Wand2,
+} from "lucide-react";
+import {
+  autoMapColumns,
+  cleanPhoneNumber,
+  DuplicatePolicy,
+  IMPORT_DB_FIELDS,
+  ImportTelecallerOption,
+  isValidIndianPhone,
+  parseQuickPasteText,
+  parseSpreadsheetFile,
+  UploadLogRecord,
+} from "@/lib/lead-import";
+import {
+  FailedRowSummary,
+  finalizeImportLogsAction,
+  getImportContextAction,
+  ImportRowInput,
+  preflightDuplicateCheckAction,
+  PreflightMatchInfo,
+  processLeadImportBatchAction,
+  SkippedRowSummary,
+  undoImportBatchAction,
+} from "@/app/actions/lead-import";
+import { formatRelativeTime } from "@/lib/team-performance";
+import { cn } from "@/lib/utils";
 
-// --- Interfaces ---
+type AllocationMode = "present_lowest_queue" | "present_round_robin" | "selected_users" | "unassigned";
 
-interface Telecaller {
-  id: string
-  full_name: string
-  email: string
+interface EditableMappedRow extends ImportRowInput {
+  _id: number;
+  _rawPhone: string;
+  _cleanPhone: string;
+  _phoneValid: boolean;
+  _inFileDuplicate: boolean;
 }
 
-interface DBField {
-  key: string
-  label: string
-  required: boolean
-}
+const mappingStorageKey = (tenantId: string) => `hanva_upload_mapping_v2_${tenantId}`;
 
-const DB_FIELDS: DBField[] = [
-  { key: 'name', label: 'Full Name', required: true },
-  { key: 'phone', label: 'Phone Number', required: true },
-  { key: 'email', label: 'Email Address', required: false },
-  { key: 'company', label: 'Company', required: false },
-  { key: 'designation', label: 'Designation', required: false },
-  { key: 'address', label: 'Address', required: false },
-  { key: 'city', label: 'City', required: false },
-  { key: 'state', label: 'State', required: false },
-  { key: 'notes', label: 'Notes', required: false },
-  { key: 'loan_amount', label: 'Loan Amount', required: false },
-]
-
-// --- Helper Functions ---
-
-const shuffleArray = <T,>(array: T[]): T[] => {
-  const newArray = [...array];
-  for (let i = newArray.length - 1; i > 0; i--) {
+function shuffleArray<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [newArray[i], newArray[j]] = [newArray[j], newArray[i]];
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  return newArray;
-};
+  return copy;
+}
 
-const cleanPhoneNumber = (phone: string) => {
-  if (!phone) return "";
-  const cleaned = phone.replace(/\D/g, '');
-  if (cleaned.length > 10 && cleaned.startsWith('91')) {
-    return cleaned.substring(2);
-  }
-  return cleaned;
+function makeBatchTag(): string {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const ymd = ist.toISOString().slice(0, 10).replace(/-/g, "");
+  const hm = ist.toISOString().slice(11, 16).replace(":", "");
+  return `import-${ymd}-${hm}`;
 }
 
 export default function UploadPage() {
-  const router = useRouter()
-  const supabase = createClient()
+  const router = useRouter();
 
-  // --- State: General ---
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
-  const [telecallers, setTelecallers] = useState<Telecaller[]>([])
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
-  const [tenantId, setTenantId] = useState<string | null>(null)
-  
-  // --- State: Step 1 (File) ---
-  const [file, setFile] = useState<File | null>(null)
-  const [rawFileContent, setRawFileContent] = useState<string>("")
-  const [csvHeaders, setCsvHeaders] = useState<string[]>([])
-  
-  // --- State: Step 2 (Mapping) ---
-  const [columnMapping, setColumnMapping] = useState<Record<string, string>>({}) 
-  
-  // --- State: Step 3 (Configuration & Preview) ---
-  const [previewData, setPreviewData] = useState<any[]>([])
-  const [selectedTelecallers, setSelectedTelecallers] = useState<string[]>([])
-  const [autoDistribute, setAutoDistribute] = useState(false)
-  const [activeCount, setActiveCount] = useState<number>(0)
-  const [duplicateAction, setDuplicateAction] = useState<'skip' | 'allow'>('skip')
-  const [globalSource, setGlobalSource] = useState("other") 
-  const [globalTags, setGlobalTags] = useState("")
-  const [autoPrioritize, setAutoPrioritize] = useState(true)
-  const [highPriorityCount, setHighPriorityCount] = useState(0)
-  const [mediumPriorityCount, setMediumPriorityCount] = useState(0)
-  const [lowPriorityCount, setLowPriorityCount] = useState(0)
-  
-  // --- State: Step 4 (Upload & Progress) ---
-  const [isUploading, setIsUploading] = useState(false)
-  const [progress, setProgress] = useState(0)
-  const [uploadStats, setUploadStats] = useState({ total: 0, success: 0, failed: 0, skipped: 0 })
-  const [failedRows, setFailedRows] = useState<any[]>([])
-  
-  // --- NEW STATE: Assignment Summary & Skipped Numbers ---
-  const [assignmentSummary, setAssignmentSummary] = useState<Record<string, number>>({})
-  const [showSummaryDialog, setShowSummaryDialog] = useState(false)
-  const [skippedRows, setSkippedRows] = useState<any[]>([])
-  const [showSkippedDialog, setShowSkippedDialog] = useState(false)
-  const [skippedSearchQuery, setSkippedSearchQuery] = useState("")
-  const [copiedPhone, setCopiedPhone] = useState<string | null>(null)
+  // --- General Context ---
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [tenantId, setTenantId] = useState<string>("");
+  const [telecallers, setTelecallers] = useState<ImportTelecallerOption[]>([]);
+  const [recentLogs, setRecentLogs] = useState<UploadLogRecord[]>([]);
+  const [contextLoading, setContextLoading] = useState(true);
 
-  // --- Effects ---
+  // --- Step 1: Source ---
+  const [sourceTab, setSourceTab] = useState<"file" | "paste">("file");
+  const [file, setFile] = useState<File | null>(null);
+  const [fileNameLabel, setFileNameLabel] = useState<string>("");
+  const [pasteText, setPasteText] = useState<string>("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [isParsing, setIsParsing] = useState(false);
+  const [sheetNames, setSheetNames] = useState<string[]>([]);
+  const [activeSheet, setActiveSheet] = useState<string>("");
+  const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
+  const [rawRows, setRawRows] = useState<Record<string, string>[]>([]);
+
+  // --- Step 2: Column Mapping ---
+  const [columnMapping, setColumnMapping] = useState<Record<string, string>>({});
+  const [showAllOptionalFields, setShowAllOptionalFields] = useState(false);
+
+  // --- Step 3: Full Review, Preflight & Rules ---
+  const [mappedRows, setMappedRows] = useState<EditableMappedRow[]>([]);
+  const [preflightMatches, setPreflightMatches] = useState<Record<string, PreflightMatchInfo>>({});
+  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<"all" | "issues" | "duplicates">("all");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<DuplicatePolicy>("skip_all");
+  const [globalSource, setGlobalSource] = useState("other");
+  const [globalTags, setGlobalTags] = useState("");
+  const [useBatchTag, setUseBatchTag] = useState(true);
+  const [batchTag, setBatchTag] = useState<string>(() => makeBatchTag());
+  const [allocationMode, setAllocationMode] = useState<AllocationMode>("present_lowest_queue");
+  const [selectedTelecallers, setSelectedTelecallers] = useState<string[]>([]);
+  const [autoPrioritize, setAutoPrioritize] = useState(true);
+
+  // --- Step 4: Upload Progress & Results ---
+  const [isUploading, setIsUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [uploadStats, setUploadStats] = useState({
+    total: 0,
+    success: 0,
+    updated: 0,
+    failed: 0,
+    skipped: 0,
+  });
+  const [highPriorityCount, setHighPriorityCount] = useState(0);
+  const [mediumPriorityCount, setMediumPriorityCount] = useState(0);
+  const [lowPriorityCount, setLowPriorityCount] = useState(0);
+  const [failedRows, setFailedRows] = useState<FailedRowSummary[]>([]);
+  const [skippedRows, setSkippedRows] = useState<SkippedRowSummary[]>([]);
+  const [assignmentSummary, setAssignmentSummary] = useState<Record<string, number>>({});
+  const [showSummaryDialog, setShowSummaryDialog] = useState(false);
+  const [showSkippedDialog, setShowSkippedDialog] = useState(false);
+  const [skippedSearchQuery, setSkippedSearchQuery] = useState("");
+  const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
+  const [isUndoing, setIsUndoing] = useState(false);
+  const [batchUndone, setBatchUndone] = useState(false);
+
+  const loadContext = async () => {
+    setContextLoading(true);
+    const ctx = await getImportContextAction();
+    if (ctx.error) {
+      toast.error(ctx.error);
+    } else {
+      setTenantId(ctx.tenantId);
+      setTelecallers(ctx.telecallers);
+      setRecentLogs(ctx.recentLogs);
+    }
+    setContextLoading(false);
+  };
+
   useEffect(() => {
-    const initData = async () => {
-      const { data: { user } } = await supabase.auth.getUser()
-      setCurrentUserId(user?.id || null)
-      if (user) {
-        const { data: profile } = await supabase
-          .from('users')
-          .select('tenant_id')
-          .eq('id', user.id)
-          .single()
-        if (profile?.tenant_id) {
-          setTenantId(profile.tenant_id)
-          await Promise.all([
-             fetchTelecallers(profile.tenant_id),
-             checkActiveTelecallersCount(profile.tenant_id)
-          ])
+    loadContext();
+  }, []);
+
+  const presentTelecallers = useMemo(
+    () =>
+      telecallers.filter(
+        (t) => t.attendanceStatus === "present" || t.attendanceStatus === "half_day"
+      ),
+    [telecallers]
+  );
+
+  // --- Parse Uploaded File or Sheet Change ---
+  const processSelectedFile = async (selectedFile: File, targetSheet?: string) => {
+    const lower = selectedFile.name.toLowerCase();
+    const isSupported =
+      lower.endsWith(".csv") ||
+      lower.endsWith(".xlsx") ||
+      lower.endsWith(".xls") ||
+      selectedFile.type === "text/csv" ||
+      selectedFile.type.includes("spreadsheet");
+
+    if (!isSupported) {
+      toast.error("Please select a .xlsx or .csv spreadsheet.");
+      return;
+    }
+
+    setIsParsing(true);
+    try {
+      const parsed = await parseSpreadsheetFile(selectedFile, targetSheet);
+      setFile(selectedFile);
+      setFileNameLabel(selectedFile.name);
+      setCsvHeaders(parsed.headers);
+      setRawRows(parsed.rows);
+      setSheetNames(parsed.sheetNames);
+      setActiveSheet(parsed.activeSheet);
+
+      let saved: Record<string, string> | null = null;
+      if (tenantId) {
+        try {
+          const rawSaved = localStorage.getItem(mappingStorageKey(tenantId));
+          if (rawSaved) saved = JSON.parse(rawSaved);
+        } catch {
+          // ignore invalid localStorage
         }
       }
+
+      setColumnMapping(autoMapColumns(parsed.headers, saved));
+      toast.success(`Loaded ${parsed.rows.length.toLocaleString()} rows from ${parsed.activeSheet}.`);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to read file");
+    } finally {
+      setIsParsing(false);
     }
-    initData()
-  }, [])
+  };
 
-  // --- Data Fetching ---
-  const fetchTelecallers = async (tId: string) => {
-    const { data } = await supabase.from("users").select("id, full_name, email").eq("role", "telecaller").eq("is_active", true).eq("tenant_id", tId)
-    if (data) setTelecallers(data)
-  }
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files?.[0];
+    if (selected) processSelectedFile(selected);
+  };
 
-  const checkActiveTelecallersCount = async (tId: string) => {
-    const { data: tenantUsers } = await supabase.from("users").select("id").eq("tenant_id", tId).eq("role", "telecaller")
-    const userIds = tenantUsers?.map(u => u.id) || []
-    if (userIds.length > 0) {
-      const today = new Date().toISOString().split('T')[0]
-      const { count } = await supabase.from("attendance").select("user_id", { count: 'exact', head: true }).eq("date", today).not("check_in", "is", null).in("user_id", userIds)
-      if (count !== null) setActiveCount(count)
-    } else {
-      setActiveCount(0)
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const dropped = e.dataTransfer.files?.[0];
+    if (dropped) processSelectedFile(dropped);
+  };
+
+  const handleParseQuickPaste = () => {
+    try {
+      const parsed = parseQuickPasteText(pasteText);
+      setFile(null);
+      setFileNameLabel(`Quick Paste (${parsed.rows.length} rows)`);
+      setCsvHeaders(parsed.headers);
+      setRawRows(parsed.rows);
+      setSheetNames(parsed.sheetNames);
+      setActiveSheet(parsed.activeSheet);
+      setColumnMapping(autoMapColumns(parsed.headers, null));
+      setStep(2);
+    } catch (err: any) {
+      toast.error(err?.message || "Could not parse pasted text");
     }
-  }
+  };
 
-  // --- Handlers: Step 1 (File Selection) ---
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selectedFile = e.target.files?.[0]
-    if (selectedFile && selectedFile.type === "text/csv") {
-      setFile(selectedFile)
-      const text = await selectedFile.text()
-      setRawFileContent(text)
-      
-      const lines = text.split("\n").filter(line => line.trim())
-      if (lines.length > 0) {
-        const headers = lines[0].split(",").map(h => h.trim())
-        setCsvHeaders(headers)
-        
-        const initialMapping: Record<string, string> = {}
-        DB_FIELDS.forEach(dbField => {
-            const match = headers.find(h => h.toLowerCase().includes(dbField.key) || h.toLowerCase() === dbField.label.toLowerCase())
-            if (match) initialMapping[dbField.key] = match
-        })
-        setColumnMapping(initialMapping)
+  const goToStep2FromFile = () => {
+    if (rawRows.length === 0) {
+      toast.error("Please select a valid spreadsheet with data first.");
+      return;
+    }
+    setStep(2);
+  };
+
+  // --- Build Full Mapped Rows & Run Pre-Flight DB Duplicate Check ---
+  const goToStep3 = async () => {
+    const missingReq = IMPORT_DB_FIELDS.filter((f) => f.required && !columnMapping[f.key]);
+    if (missingReq.length > 0) {
+      toast.error(`Please map required fields: ${missingReq.map((f) => f.label).join(", ")}`);
+      return;
+    }
+
+    if (tenantId) {
+      try {
+        localStorage.setItem(mappingStorageKey(tenantId), JSON.stringify(columnMapping));
+      } catch {
+        // ignore storage quota errors
       }
-    } else {
-      alert("Please select a valid CSV file")
-    }
-  }
-
-  const goToStep2 = () => {
-    if (!file) return;
-    setStep(2)
-  }
-
-  // --- Handlers: Step 2 (Mapping) ---
-  const goToStep3 = () => {
-    const missingRequired = DB_FIELDS.filter(f => f.required && !columnMapping[f.key])
-    if (missingRequired.length > 0) {
-        alert(`Please map the following required fields: ${missingRequired.map(f => f.label).join(', ')}`)
-        return
     }
 
-    const lines = rawFileContent.split("\n").filter(line => line.trim()).slice(1) 
-    const parsed = lines.slice(0, 50).map((line, idx) => {
-        const values = line.split(",").map(v => v.trim())
-        const row: any = { _id: idx } 
-        
-        Object.entries(columnMapping).forEach(([dbKey, csvHeader]) => {
-            const headerIndex = csvHeaders.indexOf(csvHeader)
-            if (headerIndex !== -1) {
-                row[dbKey] = values[headerIndex]
-            }
-        })
-        return row
-    })
-    setPreviewData(parsed)
-    setStep(3)
-  }
+    const seenInFile = new Set<string>();
+    const built: EditableMappedRow[] = rawRows.map((srcRow, idx) => {
+      const entry: EditableMappedRow = {
+        _id: idx,
+        _rowNum: idx + 2,
+        _rawPhone: "",
+        _cleanPhone: "",
+        _phoneValid: false,
+        _inFileDuplicate: false,
+      };
 
-  // --- Handlers: Step 3 (Preview & Logic) ---
-  const handleCellEdit = (rowId: number, field: string, value: string) => {
-    setPreviewData(prev => prev.map(row => row._id === rowId ? { ...row, [field]: value } : row))
-  }
+      Object.entries(columnMapping).forEach(([dbKey, csvHeader]) => {
+        if (!csvHeader) return;
+        const rawVal = String(srcRow[csvHeader] ?? "").trim();
+        (entry as any)[dbKey] = rawVal;
+      });
 
-  const processUpload = async () => {
-    setIsUploading(true)
-    setUploadStats({ total: 0, success: 0, failed: 0, skipped: 0 })
-    setFailedRows([])
-    setAssignmentSummary({}) 
-    setSkippedRows([])
-    setHighPriorityCount(0)
-    setMediumPriorityCount(0)
-    setLowPriorityCount(0)
-    
-    // 1. Parse ALL Data
-    const lines = rawFileContent.split("\n").filter(line => line.trim()).slice(1)
-    
-    let tempSkipCount = 0;
-    const seenPhonesInFile = new Set<string>();
-    const tempSkippedRows: any[] = [];
-    
-    // Parse and Deduplicate within the file immediately
-    const uniqueRows = lines.reduce((acc: any[], line, idx) => {
-        const values = line.split(",").map(v => v.trim())
-        const row: any = {}
-        
-        Object.entries(columnMapping).forEach(([dbKey, csvHeader]) => {
-            const headerIndex = csvHeaders.indexOf(csvHeader)
-            if (headerIndex !== -1) {
-                let val = values[headerIndex]
-                if (dbKey === 'phone') val = cleanPhoneNumber(val)
-                row[dbKey] = val
-            }
-        })
+      const rawPhone = String(entry.phone || "");
+      const clean = cleanPhoneNumber(rawPhone);
+      entry._rawPhone = rawPhone;
+      entry._cleanPhone = clean;
+      entry.phone = clean;
+      entry._phoneValid = isValidIndianPhone(clean);
 
-        row._originalIndex = idx + 2; 
-
-        if (row.phone) {
-            if (seenPhonesInFile.has(row.phone)) {
-                if (duplicateAction === 'skip') {
-                    tempSkipCount++;
-                    tempSkippedRows.push({
-                        phone: row.phone,
-                        name: row.name || 'Unknown',
-                        reason: 'Duplicate in CSV file',
-                        agent: '-',
-                        _originalIndex: idx + 2
-                    });
-                    return acc;
-                }
-            } else {
-                seenPhonesInFile.add(row.phone);
-            }
-        }
-
-        acc.push(row);
-        return acc;
-    }, []);
-
-    const BATCH_SIZE = 50
-    let successCount = 0
-    let roundRobinIndex = 0
-    let skipCount = tempSkipCount; 
-    let failCount = 0
-    const errors: any[] = []
-
-    // 2. Prepare Auto-Assign List
-    let distributionList: string[] = []
-    if (autoDistribute && tenantId) {
-        const { data: tenantUsers } = await supabase.from("users").select("id").eq("tenant_id", tenantId).eq("role", "telecaller").eq("is_active", true)
-        const tenantUserIds = tenantUsers?.map((u: any) => u.id) || []
-        
-        if (tenantUserIds.length > 0) {
-            const today = new Date().toISOString().split('T')[0]
-            const { data: activeUsers } = await supabase.from("attendance").select("user_id").eq("date", today).not("check_in", "is", null).in("user_id", tenantUserIds)
-            if (activeUsers) distributionList = shuffleArray(activeUsers.map((u: any) => u.user_id))
-        }
-    }
-
-    // 3. Batch Process
-    for (let i = 0; i < uniqueRows.length; i += BATCH_SIZE) {
-        const batch = uniqueRows.slice(i, i + BATCH_SIZE)
-        const leadsToInsert: any[] = []
-
-        if (duplicateAction === 'skip') {
-            const phones = batch.map(r => r.phone).filter(Boolean)
-            
-            const { data: existing } = await supabase
-                .from("leads")
-                .select("id, phone, status, notes, assigned_to, name")
-                .in("phone", phones)
-            
-            const existingMap = new Map<string, any>();
-            if (existing) {
-                existing.forEach((e: any) => existingMap.set(e.phone, e));
-            }
-
-            const skipStatuses = ['Interested', 'follow_up', 'DISBURSED', 'Disbursed', 'Login', 'Documents_Sent'];
-
-            for (const row of batch) {
-                if (existingMap.has(row.phone)) {
-                    const existingLead = existingMap.get(row.phone);
-                    const existingStatus = existingLead.status;
-                    
-                    if (existingStatus && skipStatuses.includes(existingStatus)) {
-                        skipCount++
-                        const agentName = telecallers.find(t => t.id === existingLead.assigned_to)?.full_name || 'Unassigned';
-                        tempSkippedRows.push({
-                            phone: row.phone,
-                            name: row.name || existingLead.name || 'Unknown',
-                            reason: `Existing Lead (${existingStatus})`,
-                            agent: agentName,
-                            _originalIndex: row._originalIndex || '-'
-                        });
-                    } else {
-                        // SMART MERGE: Update the existing lead instead of creating a duplicate!
-                        try {
-                            const { _originalIndex, _id, ...cleanLeadData } = row;
-                            
-                            // Determine assignee: if lead is not in skipStatuses, assign/re-assign it according to selection
-                            let assigneeId = existingLead.assigned_to;
-                            let wasAssignedInThisUpload = false;
-
-                            if (autoDistribute && distributionList.length > 0) {
-                                assigneeId = distributionList[roundRobinIndex % distributionList.length];
-                                roundRobinIndex++;
-                                wasAssignedInThisUpload = true;
-                            } else if (selectedTelecallers.length > 0 && !selectedTelecallers.includes("unassigned")) {
-                                assigneeId = selectedTelecallers[roundRobinIndex % selectedTelecallers.length];
-                                roundRobinIndex++;
-                                wasAssignedInThisUpload = true;
-                            } else if (selectedTelecallers.includes("unassigned")) {
-                                assigneeId = null;
-                            }
-
-                            // Determine priority
-                            let finalPriority = 'medium';
-                            if (autoPrioritize) {
-                                const amount = Number(row.loan_amount || 0);
-                                const designation = String(row.designation || "").toLowerCase();
-                                const notes = String(row.notes || "").toLowerCase();
-                                const isHighAmount = amount >= 1500000;
-                                const isLowAmount = amount > 0 && amount < 300000;
-                                const isHighProfile = designation.includes("director") || designation.includes("owner") || designation.includes("founder") || designation.includes("ceo") || designation.includes("vp") || designation.includes("president") || designation.includes("partner") || designation.includes("manager");
-                                const isHighIntent = notes.includes("urgent") || notes.includes("interested") || notes.includes("now") || notes.includes("immediately");
-
-                                if (isHighAmount || isHighProfile || isHighIntent) {
-                                    finalPriority = 'high';
-                                } else if (isLowAmount) {
-                                    finalPriority = 'low';
-                                }
-                            }
-
-                            // Merge notes: append instead of overwriting completely
-                            let mergedNotes = cleanLeadData.notes || "";
-                            if (existingLead.notes && cleanLeadData.notes) {
-                                mergedNotes = `${existingLead.notes}\n\n[Import Update]: ${cleanLeadData.notes}`;
-                            } else if (existingLead.notes) {
-                                mergedNotes = existingLead.notes;
-                            }
-
-                            const updatePayload: any = {
-                                tenant_id: tenantId,
-                                name: cleanLeadData.name || undefined,
-                                email: cleanLeadData.email || null,
-                                company: cleanLeadData.company || null,
-                                designation: cleanLeadData.designation || null,
-                                address: cleanLeadData.address || null,
-                                city: cleanLeadData.city || null,
-                                state: cleanLeadData.state || null,
-                                notes: mergedNotes || null,
-                                source: (globalSource || cleanLeadData.source || "other").toLowerCase(),
-                                tags: globalTags ? globalTags.split(",").map(t => t.trim()) : [],
-                                assigned_to: assigneeId,
-                                assigned_by: wasAssignedInThisUpload && assigneeId ? currentUserId : undefined,
-                                assigned_at: wasAssignedInThisUpload && assigneeId ? new Date().toISOString() : undefined,
-                                status: wasAssignedInThisUpload ? 'new' : undefined,
-                                priority: finalPriority,
-                                updated_at: new Date().toISOString(),
-                                created_at: wasAssignedInThisUpload ? new Date().toISOString() : undefined,
-                                last_contacted: wasAssignedInThisUpload ? null : undefined
-                            };
-
-                            // Clean undefined keys from payload
-                            Object.keys(updatePayload).forEach(key => {
-                                if (updatePayload[key] === undefined) {
-                                    delete updatePayload[key];
-                                }
-                            });
-
-                            const { error: updateError } = await supabase
-                                .from("leads")
-                                .update(updatePayload)
-                                .eq("id", existingLead.id);
-
-                            if (updateError) {
-                                throw updateError;
-                            }
-
-                            // Update stats for successfully updated lead
-                            if (finalPriority === 'high') setHighPriorityCount(prev => prev + 1);
-                            else if (finalPriority === 'low') setLowPriorityCount(prev => prev + 1);
-                            else setMediumPriorityCount(prev => prev + 1);
-
-                            if (assigneeId && wasAssignedInThisUpload) {
-                                setAssignmentSummary(prev => ({
-                                    ...prev,
-                                    [assigneeId]: (prev[assigneeId] || 0) + 1
-                                }));
-                            }
-
-                            successCount++;
-                        } catch (err: any) {
-                            failCount++;
-                            errors.push({ ...row, error: err.message || "Failed to update lead" });
-                        }
-                    }
-                } else {
-                    leadsToInsert.push(row);
-                }
-            }
+      if (clean) {
+        if (seenInFile.has(clean)) {
+          entry._inFileDuplicate = true;
         } else {
-            leadsToInsert.push(...batch);
+          seenInFile.add(clean);
         }
+      }
 
-        if (leadsToInsert.length > 0) {
-            const currentBatchAssignments: Record<string, number> = {} 
+      return entry;
+    });
 
-            const finalLeads = leadsToInsert.map((lead, idx) => {
-                  let assigneeId = null
-                  if (autoDistribute && distributionList.length > 0) {
-                      assigneeId = distributionList[roundRobinIndex % distributionList.length];
-                      roundRobinIndex++;
-                  } else if (selectedTelecallers.length > 0 && !selectedTelecallers.includes("unassigned")) {
-                      assigneeId = selectedTelecallers[roundRobinIndex % selectedTelecallers.length];
-                      roundRobinIndex++;
-                  }
+    setMappedRows(built);
+    setBatchTag(makeBatchTag());
+    setStep(3);
 
-                  if (assigneeId) {
-                     currentBatchAssignments[assigneeId] = (currentBatchAssignments[assigneeId] || 0) + 1
-                  }
+    setPreflightLoading(true);
+    const cleanPhones = built.map((r) => r._cleanPhone).filter(Boolean);
+    const check = await preflightDuplicateCheckAction(cleanPhones);
+    if (check.error) {
+      toast.error(check.error);
+    } else {
+      setPreflightMatches(check.matches);
+    }
+    setPreflightLoading(false);
+  };
 
-                  const { _originalIndex, _id, ...cleanLeadData } = lead;
-
-                  // --- INTELLIGENT LEAD PRIORITIZATION ---
-                  let finalPriority = 'medium';
-                  if (autoPrioritize) {
-                      const amount = Number(lead.loan_amount || 0);
-                      const designation = String(lead.designation || "").toLowerCase();
-                      const notes = String(lead.notes || "").toLowerCase();
-                      
-                      const isHighAmount = amount >= 1500000; // 15L or more
-                      const isLowAmount = amount > 0 && amount < 300000;   // Less than 3L
-                      
-                      const isHighProfile = designation.includes("director") || 
-                                           designation.includes("owner") || 
-                                           designation.includes("founder") || 
-                                           designation.includes("ceo") || 
-                                           designation.includes("vp") || 
-                                           designation.includes("president") ||
-                                           designation.includes("partner") ||
-                                           designation.includes("manager");
-                                           
-                      const isHighIntent = notes.includes("urgent") || 
-                                           notes.includes("interested") || 
-                                           notes.includes("now") || 
-                                           notes.includes("immediately");
-
-                      if (isHighAmount || isHighProfile || isHighIntent) {
-                          finalPriority = 'high';
-                      } else if (isLowAmount) {
-                          finalPriority = 'low';
-                      }
-                  }
-
-                   return {
-                      ...cleanLeadData,
-                      tenant_id: tenantId,
-                      created_at: new Date().toISOString(),
-                      source: (globalSource || lead.source || "other").toLowerCase(),
-                      tags: globalTags ? globalTags.split(",").map(t => t.trim()) : [],
-                      assigned_to: assigneeId,
-                      assigned_by: currentUserId,
-                      assigned_at: assigneeId ? new Date().toISOString() : null,
-                      email: lead.email || null,
-                      company: lead.company || null,
-                      priority: finalPriority,
-                      status: 'new',
-                   }
-             })
-
-            const { error } = await supabase.from("leads").insert(finalLeads)
-            
-            if (error) {
-                failCount += leadsToInsert.length
-                leadsToInsert.forEach(l => errors.push({ ...l, error: error.message }))
-            } else {
-                successCount += leadsToInsert.length
-                
-                let high = 0;
-                let med = 0;
-                let low = 0;
-                finalLeads.forEach((l: any) => {
-                    if (l.priority === 'high') high++;
-                    else if (l.priority === 'low') low++;
-                    else med++;
-                });
-                setHighPriorityCount(prev => prev + high);
-                setMediumPriorityCount(prev => prev + med);
-                setLowPriorityCount(prev => prev + low);
-
-                setAssignmentSummary(prev => {
-                    const next = { ...prev }
-                    Object.entries(currentBatchAssignments).forEach(([id, count]) => {
-                        next[id] = (next[id] || 0) + count
-                    })
-                    return next
-                })
-            }
+  // Update inline edit directly inside mappedRows so fixes actually persist on upload
+  const handleCellEdit = (rowId: number, fieldKey: string, value: string) => {
+    setMappedRows((prev) =>
+      prev.map((row) => {
+        if (row._id !== rowId) return row;
+        const updated: EditableMappedRow = { ...row, [fieldKey]: value };
+        if (fieldKey === "phone") {
+          const clean = cleanPhoneNumber(value);
+          updated._rawPhone = value;
+          updated._cleanPhone = clean;
+          updated.phone = value;
+          updated._phoneValid = isValidIndianPhone(clean);
         }
+        return updated;
+      })
+    );
+  };
 
-        const processed = Math.min(i + BATCH_SIZE, uniqueRows.length)
-        setProgress(Math.round((processed / uniqueRows.length) * 100))
+  const handleNormalizeAllPhones = () => {
+    setMappedRows((prev) => {
+      const seen = new Set<string>();
+      return prev.map((r) => {
+        const clean = cleanPhoneNumber(r.phone);
+        const dup = clean ? seen.has(clean) : false;
+        if (clean) seen.add(clean);
+        return {
+          ...r,
+          phone: clean,
+          _cleanPhone: clean,
+          _phoneValid: isValidIndianPhone(clean),
+          _inFileDuplicate: dup,
+        };
+      });
+    });
+    toast.success("Cleaned formatting across all phone numbers.");
+  };
+
+  const handleRemoveInvalidRows = () => {
+    const before = mappedRows.length;
+    const kept = mappedRows.filter((r) => Boolean((r.name || "").trim()) && r._phoneValid);
+    setMappedRows(kept);
+    toast.success(`Removed ${before - kept.length} invalid row(s).`);
+  };
+
+  // Pre-flight Stats
+  const preflightStats = useMemo(() => {
+    let validNew = 0;
+    let invalid = 0;
+    let inFileDup = 0;
+    let dbProtected = 0;
+    let dbInactive = 0;
+
+    mappedRows.forEach((r) => {
+      if (!r._phoneValid || !(r.name || "").trim()) {
+        invalid++;
+        return;
+      }
+      if (r._inFileDuplicate) {
+        inFileDup++;
+        return;
+      }
+      const match = preflightMatches[r._cleanPhone];
+      if (match) {
+        if (match.protected) dbProtected++;
+        else dbInactive++;
+      } else {
+        validNew++;
+      }
+    });
+
+    return {
+      total: mappedRows.length,
+      validNew,
+      invalid,
+      inFileDup,
+      dbProtected,
+      dbInactive,
+    };
+  }, [mappedRows, preflightMatches]);
+
+  const filteredReviewRows = useMemo(() => {
+    return mappedRows.filter((r) => {
+      const match = r._cleanPhone ? preflightMatches[r._cleanPhone] : undefined;
+      const isInvalid = !r._phoneValid || !(r.name || "").trim();
+      const isDup = r._inFileDuplicate || Boolean(match);
+
+      if (reviewFilter === "issues") return isInvalid || isDup;
+      if (reviewFilter === "duplicates") return isDup;
+      return true;
+    });
+  }, [mappedRows, preflightMatches, reviewFilter]);
+
+  const mappedFieldDefs = useMemo(
+    () => IMPORT_DB_FIELDS.filter((f) => Boolean(columnMapping[f.key])),
+    [columnMapping]
+  );
+
+  // --- Resolve Ordered Assignee List ---
+  const buildAssigneeCycle = (): string[] => {
+    if (allocationMode === "unassigned") return [];
+    if (allocationMode === "selected_users") return selectedTelecallers;
+
+    const pool = presentTelecallers.length > 0 ? presentTelecallers : telecallers;
+    if (pool.length === 0) return [];
+
+    if (allocationMode === "present_lowest_queue") {
+      return [...pool]
+        .sort((a, b) => a.untouchedBacklog - b.untouchedBacklog)
+        .map((a) => a.id);
+    }
+    return shuffleArray(pool.map((a) => a.id));
+  };
+
+  // --- Process Bulk Import ---
+  const processUpload = async () => {
+    if (mappedRows.length === 0) {
+      toast.error("No rows available to import.");
+      return;
     }
 
-    setUploadStats({
-        total: uniqueRows.length + (lines.length - uniqueRows.length), 
-        success: successCount,
-        skipped: skipCount,
-        failed: failCount
-    })
-    setFailedRows(errors)
-    setSkippedRows(tempSkippedRows)
-    setIsUploading(false)
+    setIsUploading(true);
+    setBatchUndone(false);
+    setProgress(0);
+    setUploadStats({ total: mappedRows.length, success: 0, updated: 0, failed: 0, skipped: 0 });
+    setHighPriorityCount(0);
+    setMediumPriorityCount(0);
+    setLowPriorityCount(0);
+    setFailedRows([]);
+    setSkippedRows([]);
+    setAssignmentSummary({});
 
-    // Log the bulk import event in CRM audit log to trigger Recent Activity view
-    if (successCount > 0) {
-      await supabase.from("audit_logs").insert({
-        table_name: "leads",
-        record_id: "bulk_import",
-        operation: "INSERT",
-        performed_by: currentUserId,
-        new_data: { 
-          success_count: successCount, 
-          skipped_count: skipCount, 
-          failed_count: failCount, 
-          source: globalSource 
-        },
-        old_data: {},
-        changed_fields: ["bulk_import"]
+    // Handle in-file deduplication upfront cleanly before sending batches
+    const seenPhones = new Set<string>();
+    const rowsToSend: ImportRowInput[] = [];
+    const localSkipped: SkippedRowSummary[] = [];
+
+    for (const row of mappedRows) {
+      const clean = cleanPhoneNumber(row.phone);
+      if (duplicatePolicy !== "allow_all" && clean) {
+        if (seenPhones.has(clean)) {
+          localSkipped.push({
+            rowNum: row._rowNum,
+            name: row.name || "Unknown",
+            phone: clean,
+            reason: "Duplicate in file",
+            agent: "-",
+          });
+          continue;
+        }
+        seenPhones.add(clean);
+      }
+      rowsToSend.push({
+        _rowNum: row._rowNum,
+        name: row.name,
+        phone: clean || row.phone,
+        alternative_mobile_number: row.alternative_mobile_number,
+        email: row.email,
+        loan_amount: row.loan_amount,
+        loan_type: row.loan_type,
+        nth_salary: row.nth_salary,
+        occupation: row.occupation,
+        company: row.company,
+        designation: row.designation,
+        bank_name: row.bank_name,
+        pan_number: row.pan_number,
+        address: row.address,
+        city: row.city,
+        state: row.state,
+        zip_code: row.zip_code,
+        application_number: row.application_number,
+        DSA: row.DSA,
+        source: row.source,
+        notes: row.notes,
       });
     }
 
-    setStep(4)
-    
-    if (autoDistribute || (selectedTelecallers.length > 0 && !selectedTelecallers.includes('unassigned'))) {
-        setShowSummaryDialog(true)
+    const assigneeCycleIds = buildAssigneeCycle();
+    const parsedTags = globalTags
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const activeBatchTag = useBatchTag ? batchTag : null;
+
+    const BATCH_SIZE = 100;
+    let accSuccess = 0;
+    let accUpdated = 0;
+    let accSkipped = localSkipped.length;
+    let accFailed = 0;
+    let accHigh = 0;
+    let accMed = 0;
+    let accLow = 0;
+    const accAssignments: Record<string, number> = {};
+    const accSkippedRows: SkippedRowSummary[] = [...localSkipped];
+    const accFailedRows: FailedRowSummary[] = [];
+
+    if (rowsToSend.length === 0) {
+      setProgress(100);
     }
-  }
 
-  // --- Handlers: Step 4 (Results & Sharing) ---
-  
-  // Generates a "Screenshot" canvas image of the report and triggers native share
-  const handleShareReport = async () => {
-    const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
+    for (let i = 0; i < rowsToSend.length; i += BATCH_SIZE) {
+      const slice = rowsToSend.slice(i, i + BATCH_SIZE);
+      const res = await processLeadImportBatchAction({
+        rows: slice,
+        duplicatePolicy,
+        globalSource,
+        globalTags: parsedTags,
+        batchTag: activeBatchTag,
+        autoPrioritize,
+        assigneeCycleIds,
+      });
 
-    const entries = Object.entries(assignmentSummary)
-    const rowHeight = 45
-    const paddingTop = 140
-    const paddingBottom = 60
+      accSuccess += res.successCount;
+      accUpdated += res.updatedCount;
+      accSkipped += res.skippedCount;
+      accFailed += res.failedCount;
+      accHigh += res.highCount;
+      accMed += res.mediumCount;
+      accLow += res.lowCount;
 
-    canvas.width = 600
-    canvas.height = paddingTop + (entries.length * rowHeight) + paddingBottom
+      Object.entries(res.assignmentDelta).forEach(([agentId, cnt]) => {
+        accAssignments[agentId] = (accAssignments[agentId] || 0) + cnt;
+      });
+      accSkippedRows.push(...res.skippedRows);
+      accFailedRows.push(...res.failedRows);
 
-    // Background
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
+      const processedCount = Math.min(i + BATCH_SIZE, rowsToSend.length);
+      setProgress(Math.round((processedCount / rowsToSend.length) * 100));
+    }
 
-    // Header Banner
-    ctx.fillStyle = '#f8fafc'
-    ctx.fillRect(0, 0, canvas.width, 100)
-    ctx.strokeStyle = '#e2e8f0'
-    ctx.strokeRect(0, 0, canvas.width, 100)
+    await finalizeImportLogsAction({
+      fileName: fileNameLabel || "spreadsheet_import",
+      totalRecords: mappedRows.length,
+      successCount: accSuccess,
+      failedCount: accFailed,
+      skippedCount: accSkipped,
+      source: globalSource,
+      batchTag: activeBatchTag,
+      assignmentSummary: accAssignments,
+    });
 
-    // Title
-    ctx.fillStyle = '#0f172a'
-    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif'
-    ctx.fillText('Assignment Report', 40, 50)
+    setUploadStats({
+      total: mappedRows.length,
+      success: accSuccess,
+      updated: accUpdated,
+      skipped: accSkipped,
+      failed: accFailed,
+    });
+    setHighPriorityCount(accHigh);
+    setMediumPriorityCount(accMed);
+    setLowPriorityCount(accLow);
+    setAssignmentSummary(accAssignments);
+    setSkippedRows(accSkippedRows);
+    setFailedRows(accFailedRows);
+    setIsUploading(false);
+    setStep(4);
 
-    // Subtitle Date
-    ctx.fillStyle = '#64748b'
-    ctx.font = '16px system-ui, -apple-system, sans-serif'
-    const dateStr = new Date().toLocaleString(undefined, { 
-      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' 
-    })
-    ctx.fillText(dateStr, 40, 80)
+    if (Object.keys(accAssignments).length > 0) {
+      setShowSummaryDialog(true);
+    }
+    await loadContext();
+  };
 
-    // Total Stat (Top Right)
-    ctx.fillStyle = '#0284c7'
-    ctx.font = 'bold 18px system-ui, -apple-system, sans-serif'
-    ctx.textAlign = 'right'
-    ctx.fillText(`${uploadStats.success} Distributed`, 560, 80)
+  // --- Downloads & Sharing ---
+  const downloadTemplateCSV = () => {
+    const template = [
+      "Name,Phone,Alt Phone,Email,Loan Amount,Loan Type,Monthly Salary,Occupation,Company,Designation,Bank Name,PAN Number,City,State,PIN Code,Source,Notes",
+      "Rahul Verma,9876543210,9876501234,rahul@example.com,850000,Personal Loan,75000,Salaried,Infosys,Senior Engineer,HDFC Bank,ABCDE1234F,Mumbai,Maharashtra,400001,Campaign,Urgent requirement next week",
+    ].join("\n");
+    const blob = new Blob([template], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "leads_import_template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
-    // Rows
-    let y = paddingTop
-    ctx.textAlign = 'left'
-
-    entries.forEach(([id, count]) => {
-      const agent = telecallers.find(t => t.id === id)
-      const name = agent?.full_name || 'Unknown Agent'
-
-      // Agent Name
-      ctx.fillStyle = '#334155'
-      ctx.font = '600 18px system-ui, -apple-system, sans-serif'
-      ctx.textAlign = 'left'
-      ctx.fillText(name, 40, y)
-
-      // Count Badge Background
-      ctx.fillStyle = '#f1f5f9'
-      ctx.beginPath()
-      if (ctx.roundRect) {
-        ctx.roundRect(480, y - 22, 80, 30, 15)
-      } else {
-        ctx.fillRect(480, y - 22, 80, 30) // Fallback for older browsers
-      }
-      ctx.fill()
-
-      // Count Text
-      ctx.fillStyle = '#0f172a'
-      ctx.font = 'bold 16px system-ui, -apple-system, sans-serif'
-      ctx.textAlign = 'center'
-      ctx.fillText(`${count}`, 520, y - 1)
-
-      // Divider Line
-      ctx.strokeStyle = '#f8fafc'
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(40, y + 20)
-      ctx.lineTo(560, y + 20)
-      ctx.stroke()
-
-      y += rowHeight
-    })
-
-    // Footer
-    ctx.fillStyle = '#94a3b8'
-    ctx.font = '14px system-ui, -apple-system, sans-serif'
-    ctx.textAlign = 'center'
-    ctx.fillText('Generated by Hanva CRM', canvas.width / 2, canvas.height - 20)
-
-    // Generate File and Share
-    canvas.toBlob(async (blob) => {
-      if (!blob) return
-      const file = new File([blob], `Assignment_Report_${Date.now()}.png`, { type: 'image/png' })
-
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({
-            title: 'Lead Distribution Report',
-            files: [file]
-          })
-        } catch (err) {
-          console.error('Share cancelled or failed', err)
-        }
-      } else {
-        // Fallback: Force Download if Share API isn't supported (e.g., Desktop Chrome)
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = file.name
-        a.click()
-        URL.revokeObjectURL(url)
-      }
-    })
-  }
+  const downloadTemplateExcel = async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Leads");
+    ws.addRow([
+      "Name",
+      "Phone",
+      "Alt Phone",
+      "Email",
+      "Loan Amount",
+      "Loan Type",
+      "Monthly Salary",
+      "Occupation",
+      "Company",
+      "Designation",
+      "Bank Name",
+      "PAN Number",
+      "City",
+      "State",
+      "PIN Code",
+      "Source",
+      "Notes",
+    ]);
+    ws.addRow([
+      "Rahul Verma",
+      "9876543210",
+      "9876501234",
+      "rahul@example.com",
+      850000,
+      "Personal Loan",
+      75000,
+      "Salaried",
+      "Infosys",
+      "Senior Engineer",
+      "HDFC Bank",
+      "ABCDE1234F",
+      "Mumbai",
+      "Maharashtra",
+      "400001",
+      "Campaign",
+      "Urgent requirement",
+    ]);
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "leads_import_template.xlsx";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const downloadErrorCSV = () => {
-    if (failedRows.length === 0) return
-    const headers = ["Row", "Name", "Phone", "Error Message"]
-    const csvContent = [headers.join(","), ...failedRows.map(row => `${row._originalIndex || '-'},"${row.name || ''}","${row.phone || ''}","${row.error}"`)].join("\n")
-    const blob = new Blob([csvContent], { type: 'text/csv' })
-    const url = window.URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `upload-errors-${new Date().toISOString()}.csv`
-    a.click()
-  }
-
-  const downloadTemplate = () => {
-    const template = `Name,Phone,Email,Company,Designation,Address,City,Loan Amount,Notes\nJohn Doe,9876543210,john@example.com,Acme Corp,Manager,123 Main St,Mumbai,500000,Interested in PL`
-    const blob = new Blob([template], { type: "text/csv" })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = "leads_template.csv"
-    a.click()
-  }
+    if (failedRows.length === 0) return;
+    const headers = ["Row", "Name", "Phone", "Error Message"];
+    const csvContent = [
+      headers.join(","),
+      ...failedRows.map(
+        (r) => `${r.rowNum},"${r.name.replace(/"/g, '""')}","${r.phone}","${r.error.replace(/"/g, '""')}"`
+      ),
+    ].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `upload-errors-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const downloadSkippedCSV = () => {
     if (skippedRows.length === 0) return;
     const headers = ["Row", "Name", "Phone", "Reason", "Assigned Agent"];
     const csvContent = [
       headers.join(","),
-      ...skippedRows.map(row => `${row._originalIndex || '-'},"${(row.name || '').replace(/"/g, '""')}","${row.phone || ''}","${(row.reason || '').replace(/"/g, '""')}","${(row.agent || '').replace(/"/g, '""')}"`)
+      ...skippedRows.map(
+        (r) =>
+          `${r.rowNum},"${r.name.replace(/"/g, '""')}","${r.phone}","${r.reason.replace(/"/g, '""')}","${r.agent.replace(/"/g, '""')}"`
+      ),
     ].join("\n");
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
     a.href = url;
-    a.download = `skipped-duplicates-${new Date().toISOString().split('T')[0]}.csv`;
+    a.download = `skipped-duplicates-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleCopyPhone = (phone: string) => {
@@ -731,307 +736,819 @@ export default function UploadPage() {
     setTimeout(() => setCopiedPhone(null), 2000);
   };
 
+  const handleUndoBatch = async () => {
+    if (!useBatchTag || !batchTag) return;
+    setIsUndoing(true);
+    const res = await undoImportBatchAction(batchTag);
+    setIsUndoing(false);
+    if (!res.success) {
+      toast.error(res.error || "Could not undo batch");
+      return;
+    }
+    setBatchUndone(true);
+    toast.success(`Rolled back ${res.deletedCount} newly imported lead(s).`);
+    await loadContext();
+  };
+
+  const handleShareReport = async () => {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const entries = Object.entries(assignmentSummary);
+    const rowHeight = 44;
+    const paddingTop = 140;
+    const paddingBottom = 60;
+
+    canvas.width = 600;
+    canvas.height = paddingTop + entries.length * rowHeight + paddingBottom;
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, canvas.width, 100);
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.strokeRect(0, 0, canvas.width, 100);
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "bold 26px system-ui, -apple-system, sans-serif";
+    ctx.fillText("Lead Allocation Report", 40, 48);
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = "15px system-ui, -apple-system, sans-serif";
+    ctx.fillText(
+      new Date().toLocaleString("en-IN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
+      40,
+      78
+    );
+
+    ctx.fillStyle = "#0284c7";
+    ctx.font = "bold 17px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(`${uploadStats.success} Leads Imported`, 560, 78);
+
+    let y = paddingTop;
+    ctx.textAlign = "left";
+
+    entries.forEach(([id, count]) => {
+      const agent = telecallers.find((t) => t.id === id);
+      ctx.fillStyle = "#334155";
+      ctx.font = "600 17px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(agent?.full_name || "Agent", 40, y);
+
+      ctx.fillStyle = "#f1f5f9";
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(480, y - 22, 80, 30, 15);
+      else ctx.fillRect(480, y - 22, 80, 30);
+      ctx.fill();
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 15px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`${count}`, 520, y - 2);
+      y += rowHeight;
+    });
+
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      const shareFile = new File([blob], `Allocation_Report_${Date.now()}.png`, { type: "image/png" });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [shareFile] })) {
+        try {
+          await navigator.share({ title: "Lead Allocation Report", files: [shareFile] });
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = shareFile.name;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  };
+
+  const resetWizard = () => {
+    setStep(1);
+    setFile(null);
+    setFileNameLabel("");
+    setPasteText("");
+    setCsvHeaders([]);
+    setRawRows([]);
+    setMappedRows([]);
+    setPreflightMatches({});
+    setSheetNames([]);
+    setActiveSheet("");
+    setBatchUndone(false);
+  };
+
+  const mappedCount = Object.values(columnMapping).filter(Boolean).length;
+  const visibleMappingFields = useMemo(() => {
+    if (showAllOptionalFields) return IMPORT_DB_FIELDS;
+    return IMPORT_DB_FIELDS.filter(
+      (f) => f.group === "core" || f.group === "financial" || Boolean(columnMapping[f.key])
+    );
+  }, [showAllOptionalFields, columnMapping]);
+
   return (
-    <div className="p-4 md:p-6 max-w-6xl mx-auto space-y-6 min-h-screen animate-in fade-in duration-300">
-      
-      {/* Header & Steps Indicator */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 pb-2">
-        <div className="space-y-1">
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100">Import Leads Wizard</h1>
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Bulk upload your spreadsheet, resolve duplicates, and auto-assign in seconds.</p>
+    <div className="p-4 md:p-6 max-w-6xl mx-auto space-y-5 min-h-screen">
+      {/* Header + Non-Overlapping Sub-Header Stepper */}
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
+              Import Leads Wizard
+            </h1>
+            <p className="text-xs md:text-sm text-slate-500 mt-1">
+              Upload Excel (`.xlsx`) or CSV spreadsheets, paste lead lists directly, pre-check duplicates, and assign cleanly.
+            </p>
+          </div>
+          {step > 1 && step < 4 && (
+            <Button variant="outline" size="sm" onClick={resetWizard} className="w-fit text-xs">
+              Start Over
+            </Button>
+          )}
         </div>
-        
-        {/* Modern Progress Stepper */}
-        <div className="flex items-center gap-2 p-1.5 bg-slate-100 dark:bg-slate-900/60 rounded-full border border-slate-200/50 dark:border-slate-800 shadow-2xs">
-          <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
-            step === 1 
-              ? "bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs" 
-              : "text-slate-500 dark:text-slate-400"
-          }`}>
-            <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700/80 text-[10px] flex items-center justify-center font-extrabold">1</span>
-            <span>File</span>
-          </div>
-          <div className="h-1 w-3 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
-            step === 2 
-              ? "bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs" 
-              : "text-slate-500 dark:text-slate-400"
-          }`}>
-            <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700/80 text-[10px] flex items-center justify-center font-extrabold">2</span>
-            <span>Map</span>
-          </div>
-          <div className="h-1 w-3 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
-            step === 3 
-              ? "bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs" 
-              : "text-slate-500 dark:text-slate-400"
-          }`}>
-            <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700/80 text-[10px] flex items-center justify-center font-extrabold">3</span>
-            <span>Review</span>
-          </div>
-          <div className="h-1 w-3 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
-            step === 4 
-              ? "bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs" 
-              : "text-slate-500 dark:text-slate-400"
-          }`}>
-            <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700/80 text-[10px] flex items-center justify-center font-extrabold">4</span>
-            <span>Finish</span>
-          </div>
+
+        {/* Dedicated Stepper Row (placed cleanly below title so top-right toasts never overlap it) */}
+        <div className="flex flex-wrap items-center gap-2 p-1.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-fit shadow-xs">
+          {[
+            { num: 1, label: "Source (.xlsx / .csv / Paste)" },
+            { num: 2, label: "Map Fields" },
+            { num: 3, label: "Review & Assign" },
+            { num: 4, label: "Results" },
+          ].map((item, idx) => (
+            <div key={item.num} className="flex items-center gap-2">
+              <div
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all",
+                  step === item.num
+                    ? "bg-blue-600 text-white shadow-xs"
+                    : step > item.num
+                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    : "text-slate-500"
+                )}
+              >
+                <span
+                  className={cn(
+                    "w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-extrabold",
+                    step === item.num
+                      ? "bg-white/20 text-white"
+                      : step > item.num
+                      ? "bg-emerald-500 text-white"
+                      : "bg-slate-200 dark:bg-slate-800"
+                  )}
+                >
+                  {step > item.num ? "✓" : item.num}
+                </span>
+                <span>{item.label}</span>
+              </div>
+              {idx < 3 && <div className="h-0.5 w-3 bg-slate-200 dark:bg-slate-800 hidden sm:block" />}
+            </div>
+          ))}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6">
-        
-        {/* STEP 1: FILE UPLOAD */}
-        {step === 1 && (
-          <Card className="border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
-            <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20">
-              <CardTitle className="text-base font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                <Upload className="h-4.5 w-4.5 text-blue-500" /> Choose Lead Spreadsheet
-              </CardTitle>
-              <CardDescription className="text-xs">Select the CSV file that contains the target leads information.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6 pt-6">
-              <div className="border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center hover:bg-slate-50/50 dark:hover:bg-slate-950/30 transition-all group relative overflow-hidden flex flex-col items-center justify-center">
-                <div className="mx-auto w-12 h-12 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shadow-2xs group-hover:scale-105 transition-transform duration-300 mb-4">
-                  <Upload className="h-6 w-6" />
+      {/* STEP 1: FILE UPLOAD OR QUICK PASTE */}
+      {step === 1 && (
+        <div className="space-y-6">
+          <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
+            <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base font-bold flex items-center gap-2">
+                    <FileSpreadsheet className="h-4 w-4 text-blue-600" />
+                    Choose Lead Source
+                  </CardTitle>
+                  <CardDescription className="text-xs mt-0.5">
+                    Supports Excel (`.xlsx`), CSV (`.csv`) with commas/quotes, or direct copy-paste.
+                  </CardDescription>
                 </div>
-                <div className="space-y-3 z-10">
-                  <Label htmlFor="csv-file" className="cursor-pointer inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white dark:bg-blue-600 dark:hover:bg-blue-700 font-bold text-xs py-2 px-5 rounded-xl shadow-sm hover:shadow-md transition-all">
-                    Browse CSV File
-                  </Label>
-                  <Input id="csv-file" type="file" accept=".csv" onChange={handleFileChange} className="hidden" />
-                  <p className="text-xs text-slate-400 dark:text-slate-500 font-semibold uppercase tracking-wider">
-                    {file ? file.name : "Supported formats: CSV (Comma-separated Values)"}
-                  </p>
-                  {file && (
-                    <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold text-[11px] shadow-2xs animate-bounce mt-2">
-                      <CheckCircle className="w-3.5 h-3.5" /> File Selected Successfully
-                    </div>
-                  )}
-                </div>
-              </div>
-              
-              <div className="pt-2">
-                <Button variant="outline" onClick={downloadTemplate} size="sm" className="w-full border-slate-200 dark:border-slate-800 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 font-bold text-xs tracking-tight shadow-2xs py-4.5 rounded-xl flex items-center gap-2">
-                  <Download className="h-4 w-4" /> Download Sample CSV Template
-                </Button>
-              </div>
-            </CardContent>
-            <CardFooter className="flex justify-end border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/50 dark:bg-slate-950/20">
-              <Button onClick={goToStep2} disabled={!file} className="bg-blue-600 hover:bg-blue-700 font-bold shadow-sm rounded-xl py-4.5 px-6 flex items-center gap-1.5">
-                Next: Map Columns <ArrowRight className="h-4 w-4" />
-              </Button>
-            </CardFooter>
-          </Card>
-        )}
 
-        {/* STEP 2: COLUMN MAPPING */}
-        {step === 2 && (
-          <Card className="border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
-            <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20">
-              <CardTitle className="text-base font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                Map Fields to CRM Schema
-              </CardTitle>
-              <CardDescription className="text-xs">Connect the headers in your CSV file to Hanva CRM fields.</CardDescription>
+                <Tabs value={sourceTab} onValueChange={(v) => setSourceTab(v as "file" | "paste")}>
+                  <TabsList className="h-9">
+                    <TabsTrigger value="file" className="text-xs gap-1.5">
+                      <Upload className="h-3.5 w-3.5" /> Spreadsheet File
+                    </TabsTrigger>
+                    <TabsTrigger value="paste" className="text-xs gap-1.5">
+                      <ClipboardPaste className="h-3.5 w-3.5" /> Quick Paste
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
             </CardHeader>
-            <CardContent className="pt-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {DB_FIELDS.map((field) => (
-                  <div key={field.key} className="flex items-center justify-between p-3 border border-slate-200/60 dark:border-slate-800 rounded-xl bg-slate-50/20 dark:bg-slate-950/10 shadow-2xs hover:shadow-xs transition-shadow duration-300">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="font-bold text-slate-800 dark:text-slate-100 text-xs flex items-center gap-1">
-                        {field.label}
-                        {field.required && <span className="text-rose-500 font-extrabold text-xs">*</span>}
-                      </span>
-                      <span className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold uppercase tracking-wider">Database field</span>
+
+            <CardContent className="pt-5 space-y-5">
+              {sourceTab === "file" ? (
+                <>
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                    }}
+                    onDrop={handleDrop}
+                    className={cn(
+                      "border-2 border-dashed rounded-2xl p-8 text-center transition-all flex flex-col items-center justify-center",
+                      isDragging
+                        ? "border-blue-500 bg-blue-50/70 dark:bg-blue-950/30"
+                        : "border-slate-200 dark:border-slate-800 hover:bg-slate-50/60 dark:hover:bg-slate-950/30"
+                    )}
+                  >
+                    <div className="w-12 h-12 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-600 flex items-center justify-center mb-3">
+                      {isParsing ? <Loader2 className="h-6 w-6 animate-spin" /> : <Upload className="h-6 w-6" />}
                     </div>
-                    
-                    <div className="flex items-center gap-2">
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-300 dark:text-slate-700" />
-                      <Select 
-                        value={columnMapping[field.key] || "ignore"} 
-                        onValueChange={(val) => setColumnMapping(prev => ({ ...prev, [field.key]: val === "ignore" ? "" : val }))}
-                      >
-                        <SelectTrigger className={`w-[170px] font-semibold text-xs rounded-xl shadow-2xs ${!columnMapping[field.key] && field.required ? "border-rose-300 dark:border-rose-950 focus:ring-rose-500" : ""}`}>
-                          <SelectValue placeholder="Ignore field" />
-                        </SelectTrigger>
-                        <SelectContent className="rounded-xl">
-                          <SelectItem value="ignore" className="text-slate-400 dark:text-slate-500 italic font-semibold">Ignore column</SelectItem>
-                          {csvHeaders.map(header => (
-                            <SelectItem key={header} value={header}>{header}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
+
+                    <Label
+                      htmlFor="lead-spreadsheet-file"
+                      className="cursor-pointer inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs py-2.5 px-5 rounded-xl shadow-sm transition-all"
+                    >
+                      Browse Excel / CSV File
+                    </Label>
+                    <Input
+                      id="lead-spreadsheet-file"
+                      type="file"
+                      accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      onChange={handleFileInputChange}
+                      className="hidden"
+                    />
+                    <p className="text-xs text-slate-500 font-medium mt-3">
+                      {file
+                        ? `${file.name} (${rawRows.length.toLocaleString()} rows detected)`
+                        : "Drag & drop your .xlsx or .csv file here, or click Browse"}
+                    </p>
+
+                    {file && rawRows.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                        <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <CheckCircle className="w-3.5 h-3.5 mr-1" />
+                          {rawRows.length.toLocaleString()} rows · {csvHeaders.length} columns
+                        </Badge>
+                        {sheetNames.length > 1 && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs text-slate-500">Sheet:</span>
+                            <Select
+                              value={activeSheet}
+                              onValueChange={(sheet) => file && processSelectedFile(file, sheet)}
+                            >
+                              <SelectTrigger className="h-7 text-xs w-[160px]">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {sheetNames.map((name) => (
+                                  <SelectItem key={name} value={name}>
+                                    {name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ))}
-              </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={downloadTemplateExcel}
+                      className="font-semibold text-xs h-10 rounded-xl gap-2"
+                    >
+                      <Download className="h-4 w-4 text-emerald-600" /> Download Sample Excel (.xlsx)
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={downloadTemplateCSV}
+                      className="font-semibold text-xs h-10 rounded-xl gap-2"
+                    >
+                      <Download className="h-4 w-4 text-blue-600" /> Download Sample CSV (.csv)
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3">
+                  <Label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Paste rows directly from Excel, Google Sheets, or WhatsApp (Name + Phone, tab or comma separated):
+                  </Label>
+                  <Textarea
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    placeholder={`Rahul Sharma, 9876543210, 500000\nPriya Nair\t9988776655\t1200000\n9811223344`}
+                    rows={8}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[11px] text-slate-400">
+                    Supports headerless paste (`Name Phone Amount` or just phone numbers) as well as tables copied straight from Excel.
+                  </p>
+                </div>
+              )}
             </CardContent>
-            <CardFooter className="flex justify-between border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/50 dark:bg-slate-950/20">
-              <Button variant="ghost" onClick={() => setStep(1)} className="font-semibold shadow-none rounded-xl">Back</Button>
-              <Button onClick={goToStep3} className="bg-blue-600 hover:bg-blue-700 font-bold shadow-sm rounded-xl py-4.5 px-6 flex items-center gap-1.5">
-                Next: Review Data <ArrowRight className="h-4 w-4" />
-              </Button>
+
+            <CardFooter className="flex justify-end border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/40 dark:bg-slate-950/20">
+              {sourceTab === "file" ? (
+                <Button
+                  onClick={goToStep2FromFile}
+                  disabled={rawRows.length === 0 || isParsing}
+                  className="bg-blue-600 hover:bg-blue-700 font-bold rounded-xl px-6 gap-1.5"
+                >
+                  Next: Map Columns <ArrowRight className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Button
+                  onClick={handleParseQuickPaste}
+                  disabled={!pasteText.trim()}
+                  className="bg-blue-600 hover:bg-blue-700 font-bold rounded-xl px-6 gap-1.5"
+                >
+                  Parse &amp; Map Columns <ArrowRight className="h-4 w-4" />
+                </Button>
+              )}
             </CardFooter>
           </Card>
-        )}
 
-        {/* STEP 3: PREVIEW & CONFIGURATION */}
-        {step === 3 && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            
-            {/* Table Preview */}
-            <Card className="lg:col-span-2 border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden flex flex-col">
-              <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20">
-                <CardTitle className="text-base font-extrabold text-slate-800 dark:text-slate-200">Data Validation Preview</CardTitle>
-                <CardDescription className="text-xs">Review the first 50 rows. Click on any text box to fix typos instantly before upload.</CardDescription>
-              </CardHeader>
-              <CardContent className="p-0 flex-grow">
-                <div className="overflow-x-auto max-h-[460px] border-b border-slate-100 dark:border-slate-850">
-                  <Table className="border-collapse text-left min-w-[700px]">
+          {/* Persistent Upload History from upload_logs */}
+          <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
+            <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30">
+              <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-800 dark:text-slate-200">
+                <History className="h-4 w-4 text-slate-500" /> Recent Upload Activities
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              {contextLoading ? (
+                <div className="p-6 text-xs text-slate-400 flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Loading upload history...
+                </div>
+              ) : recentLogs.length === 0 ? (
+                <div className="p-6 text-xs text-slate-400">
+                  No imports logged yet for this workspace. Completed uploads will appear here automatically.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
                     <TableHeader>
-                      <TableRow className="border-b border-slate-200 dark:border-slate-850 bg-slate-50/70 dark:bg-slate-950/40 text-slate-500 dark:text-slate-400 text-[11px] font-extrabold uppercase tracking-wider">
-                        {DB_FIELDS.filter(f => columnMapping[f.key]).map(f => (
-                          <TableHead key={f.key} className="py-3 px-4 font-bold whitespace-nowrap">{f.label}</TableHead>
-                        ))}
+                      <TableRow className="text-[11px] uppercase tracking-wider bg-slate-50/70 dark:bg-slate-950/30">
+                        <TableHead>File / Source</TableHead>
+                        <TableHead>Uploaded By</TableHead>
+                        <TableHead className="text-right">Total</TableHead>
+                        <TableHead className="text-right">Added</TableHead>
+                        <TableHead className="text-right">Skipped</TableHead>
+                        <TableHead className="text-right">Failed</TableHead>
+                        <TableHead className="text-right">When</TableHead>
                       </TableRow>
                     </TableHeader>
-                    <TableBody className="text-xs divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {previewData.map((row) => (
-                        <TableRow key={row._id} className="hover:bg-slate-50/40 dark:hover:bg-slate-900/30 transition-colors">
-                          {DB_FIELDS.filter(f => columnMapping[f.key]).map(f => (
-                            <TableCell key={f.key} className="p-1 px-2 border-r border-slate-100 dark:border-slate-850/60 last:border-r-0">
-                              <input 
-                                className="w-full bg-transparent text-xs px-2.5 py-1.5 focus:outline-none focus:bg-blue-500/10 focus:ring-1 focus:ring-blue-500/30 font-semibold text-slate-800 dark:text-slate-200 dark:focus:bg-blue-500/5 rounded-lg transition-all"
-                                value={row[f.key] || ""}
-                                onChange={(e) => handleCellEdit(row._id, f.key, e.target.value)}
-                              />
-                            </TableCell>
-                          ))}
+                    <TableBody className="text-xs">
+                      {recentLogs.map((log) => (
+                        <TableRow key={log.id}>
+                          <TableCell className="font-semibold text-slate-800 dark:text-slate-200 max-w-[220px] truncate">
+                            {log.file_name}
+                          </TableCell>
+                          <TableCell className="text-slate-600 dark:text-slate-400">
+                            {log.uploader_name}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{log.total_records}</TableCell>
+                          <TableCell className="text-right font-bold text-emerald-600 tabular-nums">
+                            {log.success_count}
+                          </TableCell>
+                          <TableCell className="text-right text-amber-600 tabular-nums">
+                            {log.skipped_count}
+                          </TableCell>
+                          <TableCell className="text-right text-rose-600 tabular-nums">
+                            {log.failed_count}
+                          </TableCell>
+                          <TableCell className="text-right text-slate-400">
+                            {formatRelativeTime(log.created_at)}
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
                   </Table>
                 </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* STEP 2: COLUMN MAPPING */}
+      {step === 2 && (
+        <Card className="border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
+          <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base font-bold">Map Spreadsheet Columns to CRM Fields</CardTitle>
+                <CardDescription className="text-xs mt-0.5">
+                  Auto-matched <strong className="text-blue-600">{mappedCount}</strong> fields from{" "}
+                  <span className="font-semibold">{fileNameLabel}</span>. Remembered presets are applied automatically.
+                </CardDescription>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-xs w-fit"
+                onClick={() => setShowAllOptionalFields((v) => !v)}
+              >
+                {showAllOptionalFields ? "Show Fewer Fields" : `Show All ${IMPORT_DB_FIELDS.length} Fields`}
+              </Button>
+            </div>
+          </CardHeader>
+
+          <CardContent className="pt-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {visibleMappingFields.map((field) => {
+                const selectedHeader = columnMapping[field.key] || "";
+                const sampleVal = selectedHeader && rawRows[0] ? String(rawRows[0][selectedHeader] ?? "") : "";
+                return (
+                  <div
+                    key={field.key}
+                    className={cn(
+                      "flex items-center justify-between gap-3 p-3 border rounded-xl transition-colors",
+                      field.required && !selectedHeader
+                        ? "border-rose-300 bg-rose-50/40 dark:border-rose-900"
+                        : selectedHeader
+                        ? "border-emerald-200/70 bg-emerald-50/20 dark:border-emerald-900/40"
+                        : "border-slate-200 dark:border-slate-800"
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 text-xs flex items-center gap-1">
+                        {field.label}
+                        {field.required && <span className="text-rose-500">*</span>}
+                      </span>
+                      <span className="text-[11px] text-slate-400 block truncate mt-0.5">
+                        {sampleVal ? `e.g. "${sampleVal}"` : `Optional · ${field.group}`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ArrowRight className="h-3.5 w-3.5 text-slate-300" />
+                      <Select
+                        value={selectedHeader || "ignore"}
+                        onValueChange={(val) =>
+                          setColumnMapping((prev) => ({
+                            ...prev,
+                            [field.key]: val === "ignore" ? "" : val,
+                          }))
+                        }
+                      >
+                        <SelectTrigger className="w-[175px] font-semibold text-xs rounded-xl bg-white dark:bg-slate-900">
+                          <SelectValue placeholder="Ignore column" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="ignore" className="text-slate-400 italic">
+                            Ignore column
+                          </SelectItem>
+                          {csvHeaders.map((header) => (
+                            <SelectItem key={header} value={header}>
+                              {header}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+
+          <CardFooter className="flex justify-between border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/40 dark:bg-slate-950/20">
+            <Button variant="ghost" onClick={() => setStep(1)} className="rounded-xl">
+              Back
+            </Button>
+            <Button
+              onClick={goToStep3}
+              className="bg-blue-600 hover:bg-blue-700 font-bold rounded-xl px-6 gap-1.5"
+            >
+              Next: Pre-Flight Review <ArrowRight className="h-4 w-4" />
+            </Button>
+          </CardFooter>
+        </Card>
+      )}
+
+      {/* STEP 3: PRE-FLIGHT HEALTH CHECK, INLINE EDIT & RULES */}
+      {step === 3 && (
+        <div className="space-y-4">
+          {/* Pre-Flight Health Banner */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="p-3 rounded-xl border bg-white dark:bg-slate-900">
+              <div className="text-lg font-extrabold text-slate-900 dark:text-slate-100">{preflightStats.total}</div>
+              <div className="text-[11px] font-medium text-slate-500">Total Rows</div>
+            </div>
+            <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 dark:bg-emerald-950/20">
+              <div className="text-lg font-extrabold text-emerald-700 dark:text-emerald-400">{preflightStats.validNew}</div>
+              <div className="text-[11px] font-medium text-emerald-700/80">Ready New Leads</div>
+            </div>
+            <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/50 dark:bg-amber-950/20">
+              <div className="text-lg font-extrabold text-amber-700 dark:text-amber-400">
+                {preflightLoading ? "…" : preflightStats.dbProtected}
+              </div>
+              <div className="text-[11px] font-medium text-amber-700/80">Protected Active Dup</div>
+            </div>
+            <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/50 dark:bg-blue-950/20">
+              <div className="text-lg font-extrabold text-blue-700 dark:text-blue-400">
+                {preflightLoading ? "…" : preflightStats.dbInactive + preflightStats.inFileDup}
+              </div>
+              <div className="text-[11px] font-medium text-blue-700/80">Other / File Dups</div>
+            </div>
+            <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/50 dark:bg-rose-950/20">
+              <div className="text-lg font-extrabold text-rose-700 dark:text-rose-400">{preflightStats.invalid}</div>
+              <div className="text-[11px] font-medium text-rose-700/80">Invalid Phone / Name</div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Inline Validation Preview */}
+            <Card className="lg:col-span-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden flex flex-col">
+              <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base font-bold">Pre-Flight Data Review</CardTitle>
+                    <CardDescription className="text-xs">
+                      Any cell fix you type here is saved directly into your import.
+                    </CardDescription>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant={reviewFilter === "all" ? "default" : "outline"}
+                      size="sm"
+                      className="h-7 text-[11px]"
+                      onClick={() => setReviewFilter("all")}
+                    >
+                      All ({mappedRows.length})
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={reviewFilter === "issues" ? "default" : "outline"}
+                      size="sm"
+                      className="h-7 text-[11px]"
+                      onClick={() => setReviewFilter("issues")}
+                    >
+                      Issues &amp; Dups
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[11px] gap-1"
+                      onClick={handleNormalizeAllPhones}
+                      title="Strip +91, 0, spaces and symbols from phone column"
+                    >
+                      <Wand2 className="h-3 w-3" /> Clean Phones
+                    </Button>
+                    {preflightStats.invalid > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px] text-rose-600 gap-1"
+                        onClick={handleRemoveInvalidRows}
+                      >
+                        <Trash2 className="h-3 w-3" /> Drop {preflightStats.invalid} Invalid
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="p-0 flex-grow">
+                <div className="overflow-x-auto max-h-[500px]">
+                  <Table className="border-collapse text-left min-w-[740px]">
+                    <TableHeader>
+                      <TableRow className="bg-slate-50 dark:bg-slate-950/50 text-[11px] uppercase tracking-wider">
+                        <TableHead className="w-12 text-center">#</TableHead>
+                        <TableHead className="min-w-[120px]">Check</TableHead>
+                        {mappedFieldDefs.map((f) => (
+                          <TableHead key={f.key} className="whitespace-nowrap">
+                            {f.label}
+                          </TableHead>
+                        ))}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody className="text-xs divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredReviewRows.slice(0, 100).map((row) => {
+                        const dbMatch = row._cleanPhone ? preflightMatches[row._cleanPhone] : undefined;
+                        const missingName = !(row.name || "").trim();
+                        return (
+                          <TableRow key={row._id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/40">
+                            <TableCell className="text-center text-slate-400 font-mono text-[11px]">
+                              {row._rowNum}
+                            </TableCell>
+                            <TableCell>
+                              {missingName || !row._phoneValid ? (
+                                <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 text-[10px]">
+                                  {missingName ? "No Name" : "Bad Phone"}
+                                </Badge>
+                              ) : row._inFileDuplicate ? (
+                                <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px]">
+                                  File Dup
+                                </Badge>
+                              ) : dbMatch ? (
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    "text-[10px]",
+                                    dbMatch.protected
+                                      ? "bg-amber-50 text-amber-700 border-amber-200"
+                                      : "bg-blue-50 text-blue-700 border-blue-200"
+                                  )}
+                                  title={`Existing owner: ${dbMatch.agentName}`}
+                                >
+                                  {dbMatch.status}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">
+                                  Ready
+                                </Badge>
+                              )}
+                            </TableCell>
+                            {mappedFieldDefs.map((f) => {
+                              const cellBad =
+                                (f.key === "phone" && !row._phoneValid) ||
+                                (f.key === "name" && !(row.name || "").trim());
+                              return (
+                                <TableCell key={f.key} className="p-1">
+                                  <input
+                                    className={cn(
+                                      "w-full bg-transparent text-xs px-2 py-1.5 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500/40",
+                                      cellBad && "bg-rose-50 text-rose-700 font-semibold ring-1 ring-rose-300"
+                                    )}
+                                    value={String((row as any)[f.key] ?? "")}
+                                    onChange={(e) => handleCellEdit(row._id, f.key, e.target.value)}
+                                  />
+                                </TableCell>
+                              );
+                            })}
+                          </TableRow>
+                        );
+                      })}
+                      {filteredReviewRows.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={mappedFieldDefs.length + 2} className="h-24 text-center text-slate-400">
+                            No rows match this filter.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+                {filteredReviewRows.length > 100 && (
+                  <p className="text-[11px] text-slate-400 text-center py-2 border-t">
+                    Showing first 100 of {filteredReviewRows.length.toLocaleString()} rows. All {mappedRows.length.toLocaleString()} rows will be imported.
+                  </p>
+                )}
               </CardContent>
             </Card>
 
-            {/* Import Settings Panel */}
-            <Card className="h-fit border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
-              <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20">
-                <CardTitle className="text-base font-extrabold text-slate-800 dark:text-slate-200">Import Rules</CardTitle>
+            {/* Rules & Allocation Sidebar */}
+            <Card className="h-fit border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
+              <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30">
+                <CardTitle className="text-base font-bold">Import &amp; Assignment Rules</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-6 pt-6">
-                
-                {/* Duplicate Handling */}
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Duplicate Prevention</Label>
-                  <Select value={duplicateAction} onValueChange={(val: any) => setDuplicateAction(val)}>
-                    <SelectTrigger className="font-semibold text-xs rounded-xl shadow-2xs">
+
+              <CardContent className="space-y-5 pt-5">
+                {/* Duplicate Policy */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    Duplicate Protection
+                  </Label>
+                  <Select value={duplicatePolicy} onValueChange={(v) => setDuplicatePolicy(v as DuplicatePolicy)}>
+                    <SelectTrigger className="text-xs font-semibold rounded-xl">
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent className="rounded-xl">
-                      <SelectItem value="skip" className="font-semibold text-xs">Skip active matching duplicates</SelectItem>
-                      <SelectItem value="allow" className="font-semibold text-xs">Allow all duplicates</SelectItem>
+                    <SelectContent>
+                      <SelectItem value="skip_all" className="text-xs font-semibold">
+                        Skip all existing numbers (Safest)
+                      </SelectItem>
+                      <SelectItem value="update_inactive" className="text-xs font-semibold">
+                        Smart Update non-active leads only
+                      </SelectItem>
+                      <SelectItem value="allow_all" className="text-xs font-semibold">
+                        Allow all duplicates as new leads
+                      </SelectItem>
                     </SelectContent>
                   </Select>
-                  <p className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold italic mt-1 leading-normal">
-                    * Skip blocks existing phone records flagged as: Interested, Follow Up, Login, Docs Sent, or Disbursed.
+                  <p className="text-[11px] text-slate-400 leading-snug">
+                    Active stages (`Interested`, `Docs Pending`, `Follow Up`, **`Login Done`**, `Disbursed`) are always protected from overwrite.
                   </p>
                 </div>
 
-                {/* Global Attributes */}
-                <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <Label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1"><Sparkles className="h-3.5 w-3.5 text-blue-500" /> Default Metadata</Label>
-                  <div className="space-y-2">
-                    <Label className="text-[11px] font-semibold text-slate-450">Lead Source</Label>
+                {/* Metadata */}
+                <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold text-slate-600">Default Lead Source</Label>
                     <Select value={globalSource} onValueChange={setGlobalSource}>
-                      <SelectTrigger className="font-semibold text-xs rounded-xl shadow-2xs">
-                        <SelectValue placeholder="Select Source" />
+                      <SelectTrigger className="text-xs font-semibold rounded-xl">
+                        <SelectValue />
                       </SelectTrigger>
-                      <SelectContent className="rounded-xl">
-                        <SelectItem value="website" className="font-semibold text-xs">Website</SelectItem>
-                        <SelectItem value="referral" className="font-semibold text-xs">Referral</SelectItem>
-                        <SelectItem value="campaign" className="font-semibold text-xs">Campaign</SelectItem>
-                        <SelectItem value="cold_call" className="font-semibold text-xs">Cold Call</SelectItem>
-                        <SelectItem value="other" className="font-semibold text-xs">Other</SelectItem>
+                      <SelectContent>
+                        <SelectItem value="website">Website</SelectItem>
+                        <SelectItem value="referral">Referral</SelectItem>
+                        <SelectItem value="campaign">Campaign</SelectItem>
+                        <SelectItem value="cold_call">Cold Call</SelectItem>
+                        <SelectItem value="other">Other</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
+
                   <div className="space-y-1.5">
-                    <Label className="text-[11px] font-semibold text-slate-450">Default Tags (comma separated)</Label>
-                    <Input value={globalTags} onChange={(e) => setGlobalTags(e.target.value)} placeholder="e.g. Diwali Promo, Prime" className="font-semibold text-xs rounded-xl shadow-2xs" />
+                    <Label className="text-xs font-semibold text-slate-600">Tags (comma separated)</Label>
+                    <Input
+                      value={globalTags}
+                      onChange={(e) => setGlobalTags(e.target.value)}
+                      placeholder="e.g. Dec Batch, High Salary"
+                      className="text-xs rounded-xl"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <div>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 block">
+                        Tag Batch (`{batchTag}`)
+                      </span>
+                      <span className="text-[10px] text-slate-400">Enables 1-click Undo if needed</span>
+                    </div>
+                    <Switch checked={useBatchTag} onCheckedChange={setUseBatchTag} />
                   </div>
                 </div>
 
-                {/* Assignment Logic */}
-                <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <Label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Lead Allocation</Label>
-                  <div className="flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/20 p-3 rounded-2xl border border-slate-200/50 dark:border-slate-800/80 shadow-2xs">
-                    <div className="space-y-0.5">
-                      <Label className="text-xs font-bold flex items-center gap-1.5 text-slate-700 dark:text-slate-350">
-                        <Zap className="h-3.5 w-3.5 text-amber-500 fill-amber-500/10" />
-                        Auto-Distribute
-                      </Label>
-                      <p className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold">{activeCount} agents online today</p>
-                    </div>
-                    <Switch checked={autoDistribute} onCheckedChange={setAutoDistribute} />
-                  </div>
-                  
-                  {!autoDistribute && (
+                {/* Allocation Mode */}
+                <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                    <Zap className="h-3.5 w-3.5 text-amber-500" /> Lead Allocation
+                  </Label>
+                  <Select value={allocationMode} onValueChange={(v) => setAllocationMode(v as AllocationMode)}>
+                    <SelectTrigger className="text-xs font-semibold rounded-xl">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="present_lowest_queue">
+                        Auto-Assign Present Agents ({presentTelecallers.length} P · Lowest Queue First)
+                      </SelectItem>
+                      <SelectItem value="present_round_robin">
+                        Auto-Assign Present Agents (Random Round-Robin)
+                      </SelectItem>
+                      <SelectItem value="selected_users">Choose Specific Agents Manually</SelectItem>
+                      <SelectItem value="unassigned">Keep Unassigned (Available Pool)</SelectItem>
+                    </SelectContent>
+                  </Select>
+
+                  {allocationMode === "selected_users" && (
                     <DropdownMenu>
-                      <DropdownMenuTrigger className="flex items-center w-full justify-between font-semibold text-xs rounded-xl shadow-2xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 h-10 px-4 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors outline-none focus:ring-2 focus:ring-indigo-500/50">
-                          <span className="truncate text-slate-700 dark:text-slate-200">
-                            {selectedTelecallers.length === 0 ? (
-                              <span className="text-slate-500 font-normal">Select specific users...</span>
-                            ) : selectedTelecallers.includes("unassigned") ? (
-                              "Unassigned"
-                            ) : selectedTelecallers.length === 1 ? (
-                              telecallers.find(t => t.id === selectedTelecallers[0])?.full_name || "1 Selected"
-                            ) : (
-                              `${selectedTelecallers.length} Users Selected`
-                            )}
-                          </span>
-                          <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                      <DropdownMenuTrigger className="flex items-center w-full justify-between font-semibold text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 h-10 px-3">
+                        <span className="truncate">
+                          {selectedTelecallers.length === 0
+                            ? "Select telecallers..."
+                            : `${selectedTelecallers.length} agent(s) selected`}
+                        </span>
+                        <ChevronDown className="h-4 w-4 opacity-50 shrink-0" />
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent className="min-w-[250px] max-h-[300px] overflow-y-auto" align="start">
-                        <DropdownMenuLabel className="text-xs">Select Users</DropdownMenuLabel>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuCheckboxItem
-                          checked={selectedTelecallers.includes("unassigned")}
-                          onCheckedChange={(checked) => {
-                            if (checked) {
-                              setSelectedTelecallers(["unassigned"]);
-                            } else {
-                              setSelectedTelecallers([]);
-                            }
-                          }}
-                          className="text-xs font-semibold"
-                        >
-                          Unassigned
-                        </DropdownMenuCheckboxItem>
+                      <DropdownMenuContent className="w-[290px] max-h-[300px] overflow-y-auto" align="start">
+                        <DropdownMenuLabel className="text-xs">
+                          Active Telecallers (Attendance &amp; Queue)
+                        </DropdownMenuLabel>
                         <DropdownMenuSeparator />
                         {telecallers.map((tc) => {
-                          const isSelected = selectedTelecallers.includes(tc.id);
+                          const checked = selectedTelecallers.includes(tc.id);
+                          const isPresent =
+                            tc.attendanceStatus === "present" || tc.attendanceStatus === "half_day";
                           return (
                             <DropdownMenuCheckboxItem
                               key={tc.id}
-                              checked={isSelected}
-                              onCheckedChange={(checked) => {
-                                setSelectedTelecallers(prev => {
-                                  let next = prev.filter(id => id !== "unassigned");
-                                  if (checked) {
-                                    return [...next, tc.id];
-                                  } else {
-                                    return next.filter(id => id !== tc.id);
-                                  }
-                                });
-                              }}
-                              className="text-xs font-semibold"
+                              checked={checked}
+                              onCheckedChange={(c) =>
+                                setSelectedTelecallers((prev) =>
+                                  c ? [...prev, tc.id] : prev.filter((id) => id !== tc.id)
+                                )
+                              }
+                              className="text-xs"
                             >
-                              {tc.full_name}
+                              <div className="flex items-center justify-between w-full gap-2">
+                                <span className="flex items-center gap-1.5 truncate">
+                                  <span
+                                    className={cn(
+                                      "inline-flex items-center justify-center h-4 w-4 rounded-full text-[9px] font-bold shrink-0",
+                                      isPresent
+                                        ? "bg-emerald-100 text-emerald-700"
+                                        : "bg-rose-100 text-rose-700"
+                                    )}
+                                  >
+                                    {isPresent ? "P" : "A"}
+                                  </span>
+                                  <span className="truncate">{tc.full_name}</span>
+                                </span>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  {tc.untouchedBacklog} Q
+                                </span>
+                              </div>
                             </DropdownMenuCheckboxItem>
                           );
                         })}
@@ -1040,338 +1557,287 @@ export default function UploadPage() {
                   )}
                 </div>
 
-                {/* Intelligent Prioritization */}
-                <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/20 p-3 rounded-2xl border border-slate-200/50 dark:border-slate-800/80 shadow-2xs">
-                    <div className="space-y-0.5">
-                      <Label className="text-xs font-bold flex items-center gap-1.5 text-slate-700 dark:text-slate-350">
-                        <Sparkles className="h-3.5 w-3.5 text-indigo-500 animate-pulse" />
-                        AI Intent Scoring
+                {/* AI Prioritization */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between bg-slate-50/70 dark:bg-slate-950/30 p-3 rounded-xl border">
+                    <div className="pr-2">
+                      <Label className="text-xs font-bold flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-indigo-500" /> AI Intent Scoring
                       </Label>
-                      <p className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold leading-normal">Sets High/Low priority tags dynamically using Loan Volume & Job Roles.</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        Auto-sets High/Low priority from Loan Amount, Designation &amp; Notes.
+                      </p>
                     </div>
                     <Switch checked={autoPrioritize} onCheckedChange={setAutoPrioritize} />
                   </div>
                 </div>
-
               </CardContent>
-              <CardFooter className="flex flex-col gap-2 border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/50 dark:bg-slate-950/20">
-                <Button className="w-full bg-blue-600 hover:bg-blue-700 font-bold shadow-sm rounded-xl py-4.5 flex items-center justify-center gap-2" onClick={processUpload} disabled={isUploading}>
-                  <CheckCircle className="h-4 w-4" /> Start Bulk Import
+
+              <CardFooter className="flex flex-col gap-2 border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/40 dark:bg-slate-950/20">
+                <Button
+                  className="w-full bg-blue-600 hover:bg-blue-700 font-bold rounded-xl gap-2"
+                  onClick={processUpload}
+                  disabled={
+                    isUploading ||
+                    (allocationMode === "selected_users" && selectedTelecallers.length === 0)
+                  }
+                >
+                  <CheckCircle className="h-4 w-4" />
+                  Start Import ({mappedRows.length.toLocaleString()} Rows)
                 </Button>
-                <Button variant="ghost" size="sm" className="w-full font-semibold rounded-xl" onClick={() => setStep(2)} disabled={isUploading}>Back</Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full rounded-xl"
+                  onClick={() => setStep(2)}
+                  disabled={isUploading}
+                >
+                  Back to Mapping
+                </Button>
               </CardFooter>
             </Card>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* STEP 3.5: UPLOADING PROGRESS OVERLAY */}
-        {isUploading && (
-          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 animate-in fade-in duration-300">
-            <Card className="w-[380px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl rounded-2xl overflow-hidden animate-in zoom-in-95 duration-200">
-              <CardContent className="p-8 text-center space-y-5">
-                <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto border border-blue-500/20 animate-bounce">
-                  <Upload className="h-6 w-6 animate-pulse" />
-                </div>
-                <div className="space-y-1">
-                  <CardTitle className="text-lg font-extrabold text-slate-850 dark:text-slate-100">Processing CRM Import</CardTitle>
-                  <CardDescription className="text-xs">Injecting lead roster into databases. Do not reload.</CardDescription>
-                </div>
-                <div className="space-y-2">
-                  <Progress value={progress} className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full" />
-                  <p className="text-xs font-bold text-blue-600 dark:text-blue-400">{progress}% completed</p>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-        {/* STEP 4: RESULTS SUMMARY */}
-        {step === 4 && (
-          <Card className="max-w-2xl mx-auto text-center border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden animate-in zoom-in-95 duration-300">
-            <CardHeader className="pb-4 pt-8">
-              <div className="mx-auto bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl w-fit mb-4 text-emerald-600 dark:text-emerald-450 shadow-2xs">
-                <CheckCircle className="h-8 w-8" />
+      {/* UPLOADING MODAL OVERLAY */}
+      {isUploading && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50">
+          <Card className="w-[380px] border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl rounded-2xl">
+            <CardContent className="p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-600 flex items-center justify-center mx-auto">
+                <Loader2 className="h-6 w-6 animate-spin" />
               </div>
-              <CardTitle className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100">Lead Roster Import Successful</CardTitle>
-              <CardDescription className="text-xs">Database transactions committed and leads allocated successfully.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6 px-6">
-              
-              {/* Core Analytics Cards */}
-              <div className="grid grid-cols-3 gap-4">
-                <div className="bg-slate-50/50 dark:bg-slate-950/20 p-4.5 rounded-2xl border border-slate-200/50 dark:border-slate-800/80 shadow-2xs flex flex-col justify-center">
-                  <div className="text-2xl font-extrabold text-slate-800 dark:text-slate-200">{uploadStats.total}</div>
-                  <div className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 mt-1">Total Spreadsheet Rows</div>
-                </div>
-                <div className="bg-emerald-500/5 p-4.5 rounded-2xl border border-emerald-500/10 shadow-2xs flex flex-col justify-center">
-                  <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">{uploadStats.success}</div>
-                  <div className="text-[10px] uppercase font-bold text-emerald-650/80 dark:text-emerald-500 mt-1">Uploaded to CRM</div>
-                </div>
-                <div 
-                  onClick={() => {
-                    if (uploadStats.skipped > 0) setShowSkippedDialog(true);
-                  }}
-                  className={`bg-amber-500/5 p-4.5 rounded-2xl border border-amber-500/10 shadow-2xs flex flex-col justify-center transition-all ${
-                    uploadStats.skipped > 0 ? "cursor-pointer hover:bg-amber-500/10 hover:border-amber-500/30 group relative" : ""
-                  }`}
-                  title={uploadStats.skipped > 0 ? "Click to view skipped duplicate numbers" : undefined}
-                >
-                  <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 flex items-center justify-center gap-1.5">
-                    {uploadStats.skipped}
-                  </div>
-                  <div className="text-[10px] uppercase font-bold text-amber-650/80 dark:text-amber-500 mt-1 flex items-center justify-center gap-1">
-                    Skipped (Duplicate Check)
-                  </div>
-                  {uploadStats.skipped > 0 && (
-                    <div className="mt-2 pt-1.5 border-t border-amber-500/10 flex items-center justify-center gap-1 text-[11px] font-extrabold text-amber-600 dark:text-amber-400 group-hover:underline">
-                      <span>Click to view numbers</span>
-                      <ArrowRight className="h-3 w-3 group-hover:translate-x-0.5 transition-transform" />
-                    </div>
-                  )}
+              <div>
+                <CardTitle className="text-lg font-bold">Importing Leads...</CardTitle>
+                <CardDescription className="text-xs mt-1">
+                  Validating, deduplicating, and allocating leads cleanly. Keep this tab open.
+                </CardDescription>
+              </div>
+              <Progress value={progress} className="h-2 rounded-full" />
+              <p className="text-xs font-bold text-blue-600">{progress}% completed</p>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* STEP 4: RESULTS SUMMARY */}
+      {step === 4 && (
+        <Card className="max-w-2xl mx-auto text-center border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
+          <CardHeader className="pb-4 pt-7">
+            <div className="mx-auto bg-emerald-500/10 border border-emerald-500/20 p-3 rounded-2xl w-fit mb-3 text-emerald-600">
+              <CheckCircle className="h-7 w-7" />
+            </div>
+            <CardTitle className="text-2xl font-extrabold">
+              {batchUndone ? "Import Batch Rolled Back" : "Lead Import Completed"}
+            </CardTitle>
+            <CardDescription className="text-xs">
+              {fileNameLabel} {useBatchTag ? `· Tag: ${batchTag}` : ""}
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="space-y-5 px-6">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="bg-slate-50 dark:bg-slate-950/30 p-4 rounded-xl border">
+                <div className="text-2xl font-extrabold">{uploadStats.total}</div>
+                <div className="text-[10px] uppercase font-bold text-slate-400 mt-1">Total Rows</div>
+              </div>
+              <div className="bg-emerald-50/60 dark:bg-emerald-950/20 p-4 rounded-xl border border-emerald-200/70">
+                <div className="text-2xl font-extrabold text-emerald-600">{uploadStats.success}</div>
+                <div className="text-[10px] uppercase font-bold text-emerald-700 mt-1">
+                  Added{uploadStats.updated > 0 ? ` (${uploadStats.updated} updated)` : ""}
                 </div>
               </div>
+              <div
+                onClick={() => {
+                  if (uploadStats.skipped > 0) setShowSkippedDialog(true);
+                }}
+                className={cn(
+                  "bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-xl border border-amber-200/70",
+                  uploadStats.skipped > 0 && "cursor-pointer hover:bg-amber-100/60 transition-colors"
+                )}
+              >
+                <div className="text-2xl font-extrabold text-amber-600">{uploadStats.skipped}</div>
+                <div className="text-[10px] uppercase font-bold text-amber-700 mt-1">
+                  Skipped Dups {uploadStats.skipped > 0 ? "↗" : ""}
+                </div>
+              </div>
+            </div>
 
-              {/* AI PRIORITIZATION METRICS */}
-              {autoPrioritize && uploadStats.success > 0 && (
-                <div className="bg-gradient-to-r from-blue-500/5 via-indigo-500/5 to-white dark:to-slate-900/5 p-5 rounded-2xl border border-indigo-200/40 dark:border-indigo-900/30 text-left space-y-4 shadow-2xs">
-                  <h3 className="text-xs font-bold text-indigo-950 dark:text-indigo-350 flex items-center gap-1.5 uppercase tracking-wider">
-                    <Sparkles className="h-4 w-4 text-indigo-500 fill-indigo-500/10 animate-pulse" />
-                    AI scoring intent analysis
-                  </h3>
-                  <div className="grid grid-cols-3 gap-3 text-center">
-                    <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/50 dark:border-slate-800/80 shadow-3xs">
-                      <div className="text-lg font-extrabold text-rose-600 dark:text-rose-400">{highPriorityCount}</div>
-                      <div className="text-[9px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider mt-0.5">High Priority</div>
-                    </div>
-                    <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/50 dark:border-slate-800/80 shadow-3xs">
-                      <div className="text-lg font-extrabold text-blue-600 dark:text-blue-400">{mediumPriorityCount}</div>
-                      <div className="text-[9px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider mt-0.5">Medium Priority</div>
-                    </div>
-                    <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/50 dark:border-slate-800/80 shadow-3xs">
-                      <div className="text-lg font-extrabold text-slate-650 dark:text-slate-455">{lowPriorityCount}</div>
-                      <div className="text-[9px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider mt-0.5">Low Priority</div>
-                    </div>
+            {autoPrioritize && uploadStats.success > 0 && (
+              <div className="p-4 rounded-xl border bg-slate-50/60 dark:bg-slate-950/20 text-left space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" /> AI Priority Breakdown
+                </h3>
+                <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border">
+                    <div className="text-base font-extrabold text-rose-600">{highPriorityCount}</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-bold">High</div>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border">
+                    <div className="text-base font-extrabold text-blue-600">{mediumPriorityCount}</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-bold">Medium</div>
+                  </div>
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border">
+                    <div className="text-base font-extrabold text-slate-600">{lowPriorityCount}</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-bold">Low</div>
                   </div>
                 </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {Object.keys(assignmentSummary).length > 0 && (
+                <Dialog open={showSummaryDialog} onOpenChange={setShowSummaryDialog}>
+                  <DialogTrigger asChild>
+                    <Button variant="outline" size="sm" className="gap-1.5 rounded-xl text-xs font-bold">
+                      <PieChart className="h-3.5 w-3.5 text-blue-600" />
+                      Allocation Breakdown
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-md rounded-2xl">
+                    <DialogHeader className="flex flex-row items-center justify-between pr-6 border-b pb-3">
+                      <div className="text-left">
+                        <DialogTitle className="text-base font-bold">Roster Distribution Report</DialogTitle>
+                        <DialogDescription className="text-xs">Leads assigned per telecaller.</DialogDescription>
+                      </div>
+                      <Button size="sm" variant="secondary" onClick={handleShareReport} className="gap-1.5 text-xs">
+                        <Share2 className="h-3.5 w-3.5" /> Share PNG
+                      </Button>
+                    </DialogHeader>
+                    <div className="max-h-[300px] overflow-y-auto divide-y">
+                      {Object.entries(assignmentSummary).map(([id, cnt]) => {
+                        const agent = telecallers.find((t) => t.id === id);
+                        return (
+                          <div key={id} className="flex items-center justify-between py-2.5 text-xs">
+                            <span className="font-semibold">{agent?.full_name || "Agent"}</span>
+                            <Badge variant="secondary">{cnt} leads</Badge>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </DialogContent>
+                </Dialog>
               )}
 
-              {/* DISTRIBUTION SUMMARY & SKIPPED DUPLICATES BUTTONS */}
-              {(Object.keys(assignmentSummary).length > 0 || uploadStats.skipped > 0) && (
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                  {(Object.keys(assignmentSummary).length > 0) && (
-                    <Dialog open={showSummaryDialog} onOpenChange={setShowSummaryDialog}>
-                      <DialogTrigger asChild>
-                        <Button variant="outline" className="gap-2 border-blue-200/60 dark:border-slate-800 bg-blue-500/5 text-blue-600 hover:bg-blue-500/10 font-bold text-xs py-5 px-6 rounded-xl hover:shadow-sm shadow-2xs">
-                          <PieChart className="h-4 w-4" />
-                          View Allocation Breakdown Report
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-md overflow-hidden">
-                        <DialogHeader className="flex flex-row items-center justify-between pr-6 border-b border-slate-100 dark:border-slate-800 pb-3 bg-slate-50/50 dark:bg-slate-950/20">
-                          <div className="space-y-0.5 text-left">
-                            <DialogTitle className="text-base font-extrabold text-slate-850 dark:text-slate-100">Roster Distribution Report</DialogTitle>
-                            <DialogDescription className="text-xs">Agent allocation details for this batch.</DialogDescription>
-                          </div>
-                          <Button variant="secondary" size="sm" onClick={handleShareReport} className="gap-1.5 bg-blue-500/10 text-blue-600 hover:bg-blue-500/15 dark:bg-blue-600 dark:hover:bg-blue-700 dark:text-white font-bold text-xs rounded-lg py-1 px-3 shadow-none border-0">
-                            <Share2 className="h-3.5 w-3.5" /> Share
-                          </Button>
-                        </DialogHeader>
-                        <div className="space-y-2 mt-4 max-h-[300px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 px-2">
-                          {Object.entries(assignmentSummary).map(([id, count]) => {
-                            const agent = telecallers.find(t => t.id === id)
-                            return (
-                              <div key={id} className="flex items-center justify-between py-3 first:pt-0">
-                                <span className="font-bold text-slate-800 dark:text-slate-250 text-xs">{agent?.full_name || "Unknown Agent"}</span>
-                                <Badge className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-350 font-extrabold text-[11px] py-1 px-2.5 rounded-lg border-0 shadow-none">
-                                  {count} leads
-                                </Badge>
-                              </div>
-                            )
-                          })}
-                        </div>
-
-                        {uploadStats.skipped > 0 && (
-                          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between bg-amber-500/5 p-3 rounded-xl border border-amber-500/20">
-                            <div className="flex flex-col text-left">
-                              <span className="font-bold text-amber-800 dark:text-amber-300 text-xs flex items-center gap-1.5">
-                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                Skipped Duplicates
-                              </span>
-                              <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">{uploadStats.skipped} numbers skipped during import</span>
-                            </div>
-                            <Button 
-                              size="sm" 
-                              variant="outline" 
-                              onClick={() => {
-                                setShowSummaryDialog(false);
-                                setShowSkippedDialog(true);
-                              }}
-                              className="bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 font-bold text-[11px] h-7 px-3 rounded-lg flex items-center gap-1 shadow-2xs"
-                            >
-                              View Numbers <ArrowRight className="h-3 w-3" />
-                            </Button>
-                          </div>
-                        )}
-                      </DialogContent>
-                    </Dialog>
-                  )}
-
-                  {uploadStats.skipped > 0 && (
-                    <Button 
-                      variant="outline" 
-                      onClick={() => setShowSkippedDialog(true)} 
-                      className="gap-2 border-amber-200/60 dark:border-amber-900/40 bg-amber-500/5 text-amber-600 hover:bg-amber-500/10 font-bold text-xs py-5 px-6 rounded-xl hover:shadow-sm shadow-2xs"
-                    >
-                      <AlertCircle className="h-4 w-4" />
-                      View Skipped Duplicates ({uploadStats.skipped})
+              {uploadStats.skipped > 0 && (
+                <Dialog open={showSkippedDialog} onOpenChange={setShowSkippedDialog}>
+                  <DialogTrigger asChild>
+                    <Button variant="outline" size="sm" className="gap-1.5 rounded-xl text-xs font-bold text-amber-700">
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      Skipped Duplicates ({uploadStats.skipped})
                     </Button>
-                  )}
-
-                  {/* SKIPPED DUPLICATES DIALOG */}
-                  <Dialog open={showSkippedDialog} onOpenChange={setShowSkippedDialog}>
-                    <DialogContent className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-xl overflow-hidden max-h-[85vh] flex flex-col">
-                      <DialogHeader className="flex flex-row items-center justify-between pr-6 border-b border-slate-100 dark:border-slate-800 pb-3 bg-slate-50/50 dark:bg-slate-950/20">
-                        <div className="space-y-0.5 text-left">
-                          <DialogTitle className="text-base font-extrabold text-slate-850 dark:text-slate-100 flex items-center gap-2">
-                            <AlertCircle className="h-4.5 w-4.5 text-amber-500" />
-                            Skipped Duplicate Leads ({skippedRows.length})
-                          </DialogTitle>
-                          <DialogDescription className="text-xs">
-                            Numbers skipped due to existing database records or duplicate CSV rows.
-                          </DialogDescription>
-                        </div>
-                        <Button variant="outline" size="sm" onClick={downloadSkippedCSV} className="gap-1.5 border-amber-200 dark:border-amber-900 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 font-bold text-xs rounded-lg py-1 px-3 shadow-2xs">
-                          <Download className="h-3.5 w-3.5" /> Export CSV
-                        </Button>
-                      </DialogHeader>
-
-                      {/* Filter Search Input */}
-                      <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-950/10">
-                        <div className="relative">
-                          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                          <Input
-                            placeholder="Search by phone number or name..."
-                            value={skippedSearchQuery}
-                            onChange={(e) => setSkippedSearchQuery(e.target.value)}
-                            className="pl-9 h-9 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-2xs"
-                          />
-                        </div>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-xl max-h-[85vh] flex flex-col rounded-2xl">
+                    <DialogHeader className="flex flex-row items-center justify-between pr-6 border-b pb-3">
+                      <div className="text-left">
+                        <DialogTitle className="text-base font-bold">Skipped Duplicate Numbers</DialogTitle>
+                        <DialogDescription className="text-xs">
+                          Already present in your workspace or duplicated inside the file.
+                        </DialogDescription>
                       </div>
-
-                      {/* Numbers List */}
-                      <div className="space-y-2 max-h-[360px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 px-4 py-2">
-                        {skippedRows
-                          .filter(row => {
-                            if (!skippedSearchQuery) return true;
-                            const q = skippedSearchQuery.toLowerCase();
-                            return (
-                              String(row.phone || "").toLowerCase().includes(q) ||
-                              String(row.name || "").toLowerCase().includes(q) ||
-                              String(row.reason || "").toLowerCase().includes(q) ||
-                              String(row.agent || "").toLowerCase().includes(q)
-                            );
-                          })
-                          .map((row, idx) => (
-                            <div key={idx} className="flex items-center justify-between py-3 first:pt-1 last:pb-1 text-left">
-                              <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 font-extrabold text-xs flex items-center justify-center flex-shrink-0">
-                                  {row._originalIndex ? `#${row._originalIndex}` : '-'}
-                                </div>
-                                <div className="flex flex-col gap-0.5">
-                                  <span className="font-bold text-slate-800 dark:text-slate-200 text-xs flex items-center gap-1.5">
-                                    <Phone className="w-3 h-3 text-slate-400" />
-                                    <span className="font-mono text-sm font-extrabold tracking-tight text-slate-900 dark:text-white">
-                                      {row.phone || "No Phone"}
-                                    </span>
-                                  </span>
-                                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                    {row.name !== 'Unknown' ? row.name : 'Unnamed Lead'}
-                                    {row.agent && row.agent !== '-' ? ` • Agent: ${row.agent}` : ''}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <Badge variant="outline" className="bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900 font-bold text-[10px] py-0.5 px-2 rounded-md">
-                                  {row.reason}
-                                </Badge>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() => handleCopyPhone(row.phone)}
-                                  className="h-7 w-7 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                  title="Copy Phone Number"
-                                >
-                                  {copiedPhone === row.phone ? (
-                                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                  ) : (
-                                    <Copy className="h-3.5 w-3.5" />
-                                  )}
-                                </Button>
-                              </div>
-                            </div>
-                          ))}
-                        {skippedRows.filter(row => {
+                      <Button size="sm" variant="outline" onClick={downloadSkippedCSV} className="gap-1.5 text-xs">
+                        <Download className="h-3.5 w-3.5" /> Export CSV
+                      </Button>
+                    </DialogHeader>
+                    <div className="relative my-2">
+                      <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                      <Input
+                        placeholder="Search skipped phone, name, or agent..."
+                        value={skippedSearchQuery}
+                        onChange={(e) => setSkippedSearchQuery(e.target.value)}
+                        className="pl-9 h-9 text-xs"
+                      />
+                    </div>
+                    <div className="overflow-y-auto max-h-[360px] divide-y">
+                      {skippedRows
+                        .filter((r) => {
                           if (!skippedSearchQuery) return true;
                           const q = skippedSearchQuery.toLowerCase();
                           return (
-                            String(row.phone || "").toLowerCase().includes(q) ||
-                            String(row.name || "").toLowerCase().includes(q) ||
-                            String(row.reason || "").toLowerCase().includes(q) ||
-                            String(row.agent || "").toLowerCase().includes(q)
+                            r.phone.toLowerCase().includes(q) ||
+                            r.name.toLowerCase().includes(q) ||
+                            r.reason.toLowerCase().includes(q) ||
+                            r.agent.toLowerCase().includes(q)
                           );
-                        }).length === 0 && (
-                          <div className="text-center py-8 text-xs font-semibold text-slate-400 dark:text-slate-500">
-                            No skipped numbers match your search.
+                        })
+                        .map((r, i) => (
+                          <div key={i} className="flex items-center justify-between py-2.5 text-left text-xs">
+                            <div>
+                              <div className="font-mono font-bold flex items-center gap-1.5">
+                                <Phone className="h-3 w-3 text-slate-400" />
+                                {r.phone}
+                              </div>
+                              <div className="text-slate-500">
+                                Row #{r.rowNum} · {r.name} · Owner: {r.agent}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant="outline" className="text-[10px]">
+                                {r.reason}
+                              </Badge>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7"
+                                onClick={() => handleCopyPhone(r.phone)}
+                              >
+                                {copiedPhone === r.phone ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            </div>
                           </div>
-                        )}
-                      </div>
-                    </DialogContent>
-                  </Dialog>
-                </div>
-              )}
-
-              {/* Error Box */}
-              {uploadStats.failed > 0 && (
-                <div className="bg-rose-500/5 border border-rose-500/20 rounded-2xl p-4.5 flex items-center justify-between text-left shadow-2xs">
-                  <div className="flex items-center gap-3 text-rose-700 dark:text-rose-400">
-                    <AlertCircle className="h-5 w-5 flex-shrink-0" />
-                    <div className="flex flex-col gap-0.5">
-                      <span className="font-bold text-xs">{uploadStats.failed} records failed database validation</span>
-                      <span className="text-[10px] text-rose-550 dark:text-slate-500 font-semibold leading-normal">Errors are usually caused by malformed phone numbers or empty required columns.</span>
+                        ))}
                     </div>
-                  </div>
-                  <Button variant="outline" size="sm" onClick={downloadErrorCSV} className="border-rose-250 dark:border-rose-950 text-rose-750 dark:text-rose-400 hover:bg-rose-500/10 font-bold text-xs tracking-tight shadow-2xs rounded-lg py-1 px-2.5">
-                    <Download className="h-3.5 w-3.5 mr-1" /> Log
-                  </Button>
-                </div>
+                  </DialogContent>
+                </Dialog>
               )}
-            </CardContent>
-            
-            <CardFooter className="flex justify-center gap-3 border-t border-slate-100 dark:border-slate-800 pt-4 bg-slate-50/50 dark:bg-slate-950/20">
-              <Button variant="outline" onClick={() => window.location.reload()} className="font-bold border-slate-200 dark:border-slate-800 shadow-2xs rounded-xl py-4.5">Upload Another File</Button>
-              <Button onClick={() => router.push("/admin/leads")} className="bg-blue-600 hover:bg-blue-700 font-bold shadow-sm rounded-xl py-4.5 px-6">View Leads Directory</Button>
-            </CardFooter>
-          </Card>
-        )}
-      </div>
 
-      {/* RECENT HISTORY SECTION */}
-      {step === 1 && (
-        <Card className="border border-slate-200/60 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm rounded-2xl overflow-hidden">
-          <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20">
-            <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-800 dark:text-slate-200">
-              <History className="h-4.5 w-4.5 text-slate-500" /> Recent Upload Activities
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pt-4">
-            <div className="text-xs font-semibold text-slate-400 dark:text-slate-500 italic leading-relaxed">
-              (Session history is cleared on refresh. To configure permanent records, ensure 'upload_logs' table is created in Supabase.)
+              {useBatchTag && uploadStats.success > 0 && !batchUndone && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleUndoBatch}
+                  disabled={isUndoing}
+                  className="gap-1.5 rounded-xl text-xs font-bold text-rose-600 border-rose-200 hover:bg-rose-50"
+                >
+                  {isUndoing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                  Undo This Batch
+                </Button>
+              )}
             </div>
+
+            {uploadStats.failed > 0 && (
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 flex items-center justify-between text-left">
+                <div className="flex items-center gap-2.5 text-rose-700 text-xs">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>
+                    <strong>{uploadStats.failed} row(s)</strong> failed validation. Download error log to review.
+                  </span>
+                </div>
+                <Button size="sm" variant="outline" onClick={downloadErrorCSV} className="text-xs gap-1">
+                  <Download className="h-3.5 w-3.5" /> Error Log
+                </Button>
+              </div>
+            )}
           </CardContent>
+
+          <CardFooter className="flex justify-center gap-3 border-t pt-4 bg-slate-50/40 dark:bg-slate-950/20">
+            <Button variant="outline" onClick={resetWizard} className="rounded-xl text-xs font-bold">
+              Upload Another File
+            </Button>
+            <Button
+              onClick={() => router.push("/admin/leads")}
+              className="bg-blue-600 hover:bg-blue-700 rounded-xl text-xs font-bold"
+            >
+              View All Leads
+            </Button>
+          </CardFooter>
         </Card>
       )}
     </div>
-  )
+  );
 }
