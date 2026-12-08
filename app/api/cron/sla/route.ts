@@ -4,18 +4,25 @@ import { NextResponse } from "next/server";
 import { parseIvrMeta } from "@/lib/ivr-tracker";
 
 export const dynamic = 'force-dynamic';
+export const fetchCache = 'force-no-store';
 export const maxDuration = 300; // 5 minutes max
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder-project.supabase.co",
-  process.env.SUPABASE_SERVICE_ROLE_KEY || "placeholder-key" // Admin client required to see all tenants
+  process.env.SUPABASE_SERVICE_ROLE_KEY || "placeholder-key", // Admin client required to see all tenants
+  {
+    global: {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+        fetch(input, { ...init, cache: "no-store" }),
+    },
+  }
 );
 
 const BATCH_SIZE = 50;
 
 // Paginated batch generator - avoids loading all rows into memory
 async function* fetchLeadsBatched(
-  filters: (q: ReturnType<typeof supabaseAdmin.from>) => any,
+  filters: (q: any) => any,
   columns: string
 ) {
   let from = 0;
@@ -25,7 +32,7 @@ async function* fetchLeadsBatched(
     const { data, error } = await query.range(from, from + BATCH_SIZE - 1);
     if (error) throw error;
     if (!data || data.length === 0) break;
-    yield data;
+    yield data as any[];
     if (data.length < BATCH_SIZE) break;
     from += BATCH_SIZE;
   }
@@ -232,25 +239,34 @@ export async function GET(request: Request) {
         console.log(`   ✅ Done with ${tenant.name}`);
     } // End of Tenant Loop
 
-    // Clean up idle 'running' IVR upload requests (no leads received in last 10 minutes)
+    // Reconcile IVR upload requests safely against live Ozonetel campaign status + settle credits
     try {
-      const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-      const { data: runningRequests } = await supabaseAdmin
-        .from('ivr_upload_requests')
-        .select('id, notes')
-        .eq('status', 'running');
+      const { reconcileActiveIvrCampaigns } = await import('@/app/actions/ivr-upload-action');
+      const rec = await reconcileActiveIvrCampaigns();
+      console.log(`✅ [CRON SLA] IVR reconciliation complete:`, rec);
+    } catch (ivrErr) {
+      console.error("IVR auto-complete check error:", ivrErr);
+    }
 
-      if (runningRequests && runningRequests.length > 0) {
-        for (const req of runningRequests) {
-          const meta = parseIvrMeta(req.notes);
-          if (meta.last_lead_at && meta.last_lead_at < tenMinAgo) {
-            await supabaseAdmin.from('ivr_upload_requests').update({ status: 'completed' }).eq('id', req.id);
-            console.log(`✅ [CRON SLA] IVR upload request ${req.id} marked completed (idle > 10 mins)`);
+    // Daily Balance Deficit Scan: Dispatch WhatsApp reminder for negative balance tenants (max 1 per 24 hours)
+    try {
+      const { data: negativeWallets } = await supabaseAdmin
+        .from('tenant_wallets')
+        .select('tenant_id, credits_balance')
+        .lt('credits_balance', 0);
+
+      if (negativeWallets && negativeWallets.length > 0) {
+        const { sendTenantLowBalanceAlert } = await import('@/app/actions/whatsapp-billing-alerts');
+        for (const w of negativeWallets) {
+          try {
+            await sendTenantLowBalanceAlert(w.tenant_id);
+          } catch (negErr) {
+            console.warn(`[CRON SLA] Low balance alert failed for tenant ${w.tenant_id}:`, negErr);
           }
         }
       }
-    } catch (ivrErr) {
-      console.error("IVR auto-complete check error:", ivrErr);
+    } catch (balErr) {
+      console.error("[CRON SLA] Tenant balance scan error:", balErr);
     }
 
     console.log(`\n🏁 [GLOBAL CRON FINISHED] SLA Reassigned: ${totalSlaReassigned} | NR Recycled: ${totalNrRecycled} | Sent to Dead: ${totalMovedToDead}`);

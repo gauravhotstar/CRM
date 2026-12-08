@@ -4,6 +4,14 @@ export interface IvrRequestMeta {
   user_note: string;
   last_lead_at: string | null;
   leads_count: number;
+  allocations?: Array<{
+    campaignName: string;
+    campaignId?: number;
+    displayLabel?: string;
+    allocatedCount?: number;
+    uploadedCount?: number;
+    transactionId?: string;
+  }>;
 }
 
 /**
@@ -12,7 +20,7 @@ export interface IvrRequestMeta {
  */
 export function parseIvrMeta(notes: string | null | undefined): IvrRequestMeta {
   if (!notes) {
-    return { user_note: '', last_lead_at: null, leads_count: 0 };
+    return { user_note: '', last_lead_at: null, leads_count: 0, allocations: [] };
   }
   try {
     const trimmed = notes.trim();
@@ -22,20 +30,34 @@ export function parseIvrMeta(notes: string | null | undefined): IvrRequestMeta {
         user_note: parsed.user_note || '',
         last_lead_at: parsed.last_lead_at || null,
         leads_count: typeof parsed.leads_count === 'number' ? parsed.leads_count : 0,
+        allocations: Array.isArray(parsed.allocations) ? parsed.allocations : [],
       };
     }
   } catch (e) {}
-  return { user_note: notes, last_lead_at: null, leads_count: 0 };
+  return { user_note: notes, last_lead_at: null, leads_count: 0, allocations: [] };
 }
 
 /**
  * Formats metadata into a clean JSON string for `ivr_upload_requests.notes`.
  */
-export function formatIvrMeta(userNote: string, lastLeadAt: string | null, leadsCount: number): string {
+export function formatIvrMeta(
+  userNote: string, 
+  lastLeadAt: string | null, 
+  leadsCount: number,
+  allocations?: Array<{
+    campaignName: string;
+    campaignId?: number;
+    displayLabel?: string;
+    allocatedCount?: number;
+    uploadedCount?: number;
+    transactionId?: string;
+  }>
+): string {
   return JSON.stringify({
     user_note: userNote || '',
     last_lead_at: lastLeadAt,
     leads_count: leadsCount,
+    allocations: allocations || [],
   });
 }
 
@@ -55,27 +77,27 @@ export async function recordIvrLeadReceived(supabaseAdmin: any, tenantId: string
 
     let activeRequest = null;
 
-    // 1. Try matching by specific DID first if provided (pending or running)
+    // 1. Try matching by specific DID first if provided (pending, running, or uploaded)
     if (cleanDid) {
       const { data } = await supabaseAdmin
         .from('ivr_upload_requests')
         .select('id, status, notes, did_number, created_at')
         .eq('tenant_id', tenantId)
         .eq('did_number', cleanDid)
-        .in('status', ['pending', 'running'])
+        .in('status', ['pending', 'running', 'uploaded'])
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
       activeRequest = data;
     }
 
-    // 2. Fallback: match latest pending or running request for this tenant
+    // 2. Fallback: match latest pending, running, or uploaded request for this tenant
     if (!activeRequest) {
       const { data } = await supabaseAdmin
         .from('ivr_upload_requests')
         .select('id, status, notes, did_number, created_at')
         .eq('tenant_id', tenantId)
-        .in('status', ['pending', 'running'])
+        .in('status', ['pending', 'running', 'uploaded'])
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
